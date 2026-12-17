@@ -50,6 +50,13 @@ for (const lang of ['zh', 'en', 'ja']) {
   assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].nav === 'string', `${lang} nav label`);
 }
 assert.equal(dictionaries['dsh-backup-transfer'].zh.nav, '插件备份和迁移');
+for (const lang of ['zh', 'en', 'ja']) {
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].deleteBackup === 'string', `${lang} delete label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].confirmDelete === 'string', `${lang} delete confirmation`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].singleBackup === 'string', `${lang} picked-plugin backup label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].uploadPlugin === 'string', `${lang} upload picked label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].exportPlugin === 'string', `${lang} export picked label`);
+}
 
 // The settings section and its icon are registered.
 const section = components['settings.section:dsh-backup-transfer'];
@@ -79,6 +86,7 @@ assert.match(html, /type="file"/);
 assert.match(html, /type="password"/);
 assert.match(html, /type="url"/);
 assert.match(html, /dwb-section/);
+assert.match(html, /单独备份插件/, 'the picked-plugin backup group is rendered');
 assert.ok(!/完整写回所选/.test(html), 'write-back buttons wait for a selection');
 
 console.log('CLIENT RENDER TESTS OK');

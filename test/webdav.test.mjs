@@ -11,11 +11,11 @@ import { after, before, describe, test } from 'node:test';
 import {
   WebdavUrlError, bareHostname, buildBackupFile, classifyAddress, classifyIpv4, classifyIpv6,
   createPolicy, defaultMachineName, directoryUrlOf, formatBackupTimestamp, hostnameMatches,
-  normalizeSettings, containingDirectoryUrlOf, sameDirectory,
+  normalizeSettings, containingDirectoryUrlOf, isBackupFileInDirectory, sameDirectory,
 } from '../lib/policy.js';
 import { createProfileBackup, webdavParentCollections } from '../lib/backup.js';
 import { createHttpWebdavClient, parseBackupList } from '../lib/client.js';
-import { collectArchive, extractForRestore, extractManifest, listArchivePlugins } from '../lib/archive.js';
+import { collectArchive, extractForRestore, extractManifest, listArchivePlugins, listProfilePlugins } from '../lib/archive.js';
 import { assertSafeEntryName, createZip, crc32, isZipBuffer, readZip } from '../lib/zip.js';
 import * as secretStore from '../lib/secret.js';
 import { createWebdavHandler } from '../lib/routes.js';
@@ -100,6 +100,17 @@ function startDavServer({ username, password, redirects = {}, statusOverrides = 
       if (req.method === 'PUT') {
         state.files.set(target.pathname, body);
         res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === 'DELETE') {
+        if (!state.files.has(target.pathname)) {
+          res.writeHead(404);
+          res.end('missing');
+          return;
+        }
+        state.files.delete(target.pathname);
+        res.writeHead(204);
         res.end();
         return;
       }
@@ -226,8 +237,25 @@ describe('policy', () => {
     assert.equal(containingDirectoryUrlOf('http://nas.example/backup.zip'), 'http://nas.example/');
     assert.equal(containingDirectoryUrlOf('ftp://nas.example/dav/dsh/x.zip'), null);
     assert.equal(containingDirectoryUrlOf('not a url'), null);
+    // Only real backup files (.zip) count as files; a dotted directory name
+    // like `backup.v1` stays a directory and is never demoted to its parent.
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/backup.v1'), null);
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/backup.v1/'), null);
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/backup.v1/DSH_14Air_20261218000000.ZIP'), 'http://nas.example/dav/backup.v1/');
+    assert.equal(sameDirectory('http://nas.example/dav/backup.v1', containingDirectoryUrlOf('http://nas.example/dav/backup.v1/DSH_14Air_20261218000000.zip')), true);
+    assert.equal(sameDirectory('http://nas.example/dav', containingDirectoryUrlOf('http://nas.example/dav/backup.v1/DSH_14Air_20261218000000.zip')), false);
     assert.equal(sameDirectory('http://nas.example/dav/dsh', containingDirectoryUrlOf('http://nas.example/dav/dsh/DSH_14Air_20261217120000.zip')), true);
     assert.equal(sameDirectory('http://nas.example/dav/dsh', containingDirectoryUrlOf('http://nas.example/other/DSH_14Air_20261217120000.zip')), false);
+    // A delete target must be a .zip directly inside the listed folder.
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/dsh/DSH_14Air_20261218000000.zip', 'http://nas.example/dav/dsh'), true);
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/dsh/DSH_14Air_20261218000000.ZIP', 'http://nas.example/dav/dsh/'), true);
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/dsh/sub/DSH_14Air_20261218000000.zip', 'http://nas.example/dav/dsh/'), false, 'no nested paths');
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/other/DSH_14Air_20261218000000.zip', 'http://nas.example/dav/dsh/'), false, 'no sibling folders');
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/dsh/notes.json', 'http://nas.example/dav/dsh/'), false, 'only .zip');
+    assert.equal(isBackupFileInDirectory('http://evil.example/dav/dsh/DSH_14Air_20261218000000.zip', 'http://nas.example/dav/dsh/'), false, 'same origin only');
+    assert.equal(isBackupFileInDirectory('http://nas.example/dav/dsh/', 'http://nas.example/dav/dsh/'), false, 'not a file');
+    assert.equal(isBackupFileInDirectory('ftp://nas.example/dav/dsh/a.zip', 'http://nas.example/dav/dsh/'), false);
+    assert.equal(isBackupFileInDirectory('not a url', 'http://nas.example/dav/dsh/'), false);
   });
 
   test('query strings are preserved in backup folder and file URLs', () => {
@@ -423,6 +451,38 @@ describe('backup archive (collect + restore)', () => {
     const plugins = listArchivePlugins(bytes);
     assert.deepEqual(plugins.map((plugin) => plugin.name), ['alpha', 'beta']);
     assert.ok(plugins.every((plugin) => plugin.files >= 1 && plugin.bytes > 0));
+  });
+
+  test('collectArchive can pack a picked subset of plugins (one or several)', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'picked-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'picked', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0', gamma: '1.0.0' } }));
+    writeFileSync(join(dir, 'settings.txt'), 'hello\n');
+    for (const plugin of ['alpha', 'beta', 'gamma']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes, info } = collectArchive({ profile: { name: 'picked', dir }, settings: normalizeSettings({}), plugins: ['alpha', 'gamma'] });
+    assert.equal(info.pluginCount, 2);
+    assert.deepEqual(info.pickedPlugins, ['alpha', 'gamma']);
+    const entries = readZip(bytes);
+    assert.equal(entries.has('plugins/alpha/index.js'), true);
+    assert.equal(entries.has('plugins/gamma/index.js'), true);
+    assert.equal(entries.has('plugins/beta/index.js'), false, 'unpicked plugin is left out');
+    assert.ok(entries.has('profile/settings.txt'), 'profile configuration is still included');
+    assert.ok(entries.has('profile/package.json'));
+    assert.ok(entries.has('manifest.json'));
+    assert.ok(entries.has('backup-info.json'));
+    // The picked archive restores through the same path: only the picked plugins are written.
+    const target = mkdtempSync(join(tmpRoot, 'picked-restore-'));
+    const report = extractForRestore(bytes, target, { scope: 'full' });
+    assert.deepEqual(report.plugins, ['alpha', 'gamma']);
+    assert.equal(existsSync(join(target, 'node_modules', 'beta', 'index.js')), false);
+    // Empty selection is refused.
+    assert.throws(() => collectArchive({ profile: { name: 'picked', dir }, settings: normalizeSettings({}), plugins: [] }), /no plugin selected|没有选中/);
+    // Listing the profile's plugins reports each dependency.
+    const listed = listProfilePlugins(dir);
+    assert.deepEqual(listed.map((plugin) => plugin.name), ['alpha', 'beta', 'gamma']);
+    assert.ok(listed.every((plugin) => plugin.files >= 1 && plugin.bytes > 0 && plugin.symlinked === false));
   });
 
   test('a symlinked plugin directory is skipped and its link kept', (t) => {
@@ -939,6 +999,119 @@ describe('POST /dsh-backup-transfer/api handler', () => {
     writeFileSync(join(fakeProfileDir, 'node_modules', 'demo-plugin', 'index.js'), 'module.exports = 1;\n');
   });
 
+  test('delete removes a listed backup and refuses targets outside the folder', async () => {
+    const dir = `http://127.0.0.1:${dav.port}/dav/dsh/`;
+    const upload = await post({ action: 'backup', url: dir, username: 'alice', password: 's3cret', remember: false });
+    assert.equal(upload.status, 200);
+    const { file } = await upload.json();
+    assert.equal(dav.state.files.has(`/dav/dsh/${file.name}`), true);
+
+    // A non-.zip target and a sibling folder are rejected before any request.
+    const bad = await post({ action: 'delete', url: dir, username: 'alice', password: 's3cret', target: `${dir}notes.json` });
+    assert.equal(bad.status, 400);
+    const outside = await post({ action: 'delete', url: dir, username: 'alice', password: 's3cret', target: `http://127.0.0.1:${dav.port}/dav/other/${file.name}` });
+    assert.equal(outside.status, 400);
+    const missingTarget = await post({ action: 'delete', url: dir, username: 'alice', password: 's3cret' });
+    assert.equal(missingTarget.status, 400);
+    assert.equal(dav.state.files.has(`/dav/dsh/${file.name}`), true, 'no file was deleted by a refused request');
+
+    const deleted = await post({ action: 'delete', url: dir, username: 'alice', password: 's3cret', target: file.url });
+    assert.equal(deleted.status, 200);
+    assert.equal((await deleted.json()).ok, true);
+    assert.equal(dav.state.files.has(`/dav/dsh/${file.name}`), false, 'the backup was removed from the server');
+    const deleteRequest = dav.state.requests.findLast(entry => entry.method === 'DELETE' && entry.path === `/dav/dsh/${file.name}`);
+    assert.ok(deleteRequest, 'a DELETE request reached the WebDAV server');
+    assert.equal(deleteRequest.authorization, `Basic ${Buffer.from('alice:s3cret').toString('base64')}`);
+
+    // Deleting the same file again reports the server's 404.
+    const again = await post({ action: 'delete', url: dir, username: 'alice', password: 's3cret', target: file.url });
+    assert.equal(again.status, 400);
+    assert.match((await again.json()).error, /404|不存在/);
+
+    // The file no longer appears in the listing.
+    const listed = await post({ action: 'list', url: dir, username: 'alice', password: 's3cret' });
+    assert.equal(listed.status, 200);
+    assert.equal((await listed.json()).files.some(entry => entry.name === file.name), false);
+  });
+
+  test('picked-plugin backup actions list plugins, upload and export a subset', async () => {
+    const dir = mkdtempSync(join(tmpRoot, 'handler-picked-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'handler-picked', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0' } }));
+    writeFileSync(join(dir, 'settings.txt'), 'picked\n');
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const settings = normalizeSettings({ backupName: 'DSH', machineName: '14Air' });
+    const client = createHttpWebdavClient({ settings });
+    const localHandler = createWebdavHandler({
+      client,
+      secret: secretStore,
+      profile: () => ({ name: 'picked', dir }),
+      settings,
+      editSettings: async () => {},
+    });
+    const localServer = http.createServer((request, response) => {
+      Promise.resolve(localHandler(request, response)).catch((error) => { response.writeHead(500); response.end(String(error)); });
+    });
+    await new Promise(resolve => localServer.listen(0, '127.0.0.1', resolve));
+    const localOrigin = `http://127.0.0.1:${localServer.address().port}`;
+    const localPost = (body) => fetch(`${localOrigin}${ROUTE_PATH}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: localOrigin }, body: JSON.stringify(body),
+    });
+    try {
+      const listed = await localPost({ action: 'pluginsLocal' });
+      assert.equal(listed.status, 200);
+      const listedBody = await listed.json();
+      assert.deepEqual(listedBody.plugins.map((plugin) => plugin.name), ['alpha', 'beta']);
+      assert.ok(listedBody.plugins.every((plugin) => plugin.files >= 1 && plugin.bytes > 0));
+
+      const dirUrl = `http://127.0.0.1:${dav.port}/dav/picked/`;
+      const upload = await localPost({ action: 'backup-plugin', url: dirUrl, username: 'alice', password: 's3cret', plugins: ['alpha', 'beta'] });
+      assert.equal(upload.status, 200);
+      const uploadBody = await upload.json();
+      assert.deepEqual(uploadBody.plugins, ['alpha', 'beta']);
+      assert.match(uploadBody.file.name, /^DSH-picked-2_14Air_\d{14}\.zip$/);
+      const stored = dav.state.files.get(`/dav/picked/${uploadBody.file.name}`);
+      assert.ok(stored, 'the picked archive was uploaded');
+      const entries = readZip(stored);
+      assert.equal(entries.has('plugins/alpha/index.js'), true);
+      assert.equal(entries.has('plugins/beta/index.js'), true);
+
+      // One plugin only.
+      const single = await localPost({ action: 'backup-plugin', url: dirUrl, username: 'alice', password: 's3cret', plugins: ['alpha'] });
+      assert.equal(single.status, 200);
+      const singleBody = await single.json();
+      assert.match(singleBody.file.name, /^DSH-alpha_14Air_\d{14}\.zip$/);
+      const singleEntries = readZip(dav.state.files.get(`/dav/picked/${singleBody.file.name}`));
+      assert.equal(singleEntries.has('plugins/alpha/index.js'), true);
+      assert.equal(singleEntries.has('plugins/beta/index.js'), false);
+
+      // Unknown plugin, empty selection and missing selection are refused.
+      assert.equal((await localPost({ action: 'backup-plugin', url: dirUrl, username: 'alice', password: 's3cret', plugins: ['nope'] })).status, 400);
+      assert.equal((await localPost({ action: 'backup-plugin', url: dirUrl, username: 'alice', password: 's3cret', plugins: [] })).status, 400);
+      assert.equal((await localPost({ action: 'backup-plugin', url: dirUrl, username: 'alice', password: 's3cret' })).status, 400);
+
+      // Local export of the picked subset returns a ZIP with only those plugins.
+      const exported = await localPost({ action: 'export', plugins: ['beta'] });
+      assert.equal(exported.status, 200);
+      const exportedBytes = Buffer.from(await exported.arrayBuffer());
+      const exportedEntries = readZip(exportedBytes);
+      assert.equal(exportedEntries.has('plugins/beta/index.js'), true);
+      assert.equal(exportedEntries.has('plugins/alpha/index.js'), false);
+      assert.equal(exportedEntries.has('backup-info.json'), true);
+      assert.match(exported.headers.get('content-disposition') ?? '', /DSH-beta_14Air_/);
+      assert.equal((await localPost({ action: 'export', plugins: ['nope'] })).status, 400);
+      // No plugins field still exports the whole profile.
+      const whole = await localPost({ action: 'export' });
+      const wholeEntries = readZip(Buffer.from(await whole.arrayBuffer()));
+      assert.equal(wholeEntries.has('plugins/alpha/index.js'), true);
+      assert.equal(wholeEntries.has('plugins/beta/index.js'), true);
+    } finally {
+      await new Promise(resolve => localServer.close(resolve));
+    }
+  });
+
   test('remember / forget use the plugin\'s own secret store; empty password falls back', async () => {
     const url = `http://127.0.0.1:${dav.port}/dav/dsh/`;
     const secretFile = join(process.env.DSH_HOME, 'webdav-backup', 'webdav.json');
@@ -989,6 +1162,36 @@ describe('POST /dsh-backup-transfer/api handler', () => {
 
     const forget = await post({ action: 'forget' });
     assert.equal(forget.status, 200);
+    assert.equal(existsSync(secretFile), false);
+  });
+
+  test('legacy file-URL secrets are normalized; dotted directories stay directories', async () => {
+    const secretFile = join(process.env.DSH_HOME, 'webdav-backup', 'webdav.json');
+    const dir = `http://127.0.0.1:${dav.port}/dav/dsh/`;
+    const fileUrl = `${dir}DSH_14Air_20261218000000.zip`;
+
+    // info normalizes a legacy file-URL secret to the directory containing it,
+    // so the settings page lists the right folder instead of `...zip/`.
+    secretStore.writeWebdavSecret({ url: fileUrl, username: 'alice', password: 's3cret' });
+    const info = await post({ action: 'info' });
+    assert.equal(info.status, 200);
+    const body = await info.json();
+    assert.equal(body.secret.url, dir, 'info returns the containing directory, not the legacy file URL');
+    const listed = await post({ action: 'list', url: body.secret.url, username: 'alice', password: '' });
+    assert.equal(listed.status, 200, 'listing the normalized directory with the remembered password works');
+
+    // A directory whose name contains a dot is not mistaken for a file: the
+    // remembered password still matches its backup file URLs.
+    const dottedDir = `http://127.0.0.1:${dav.port}/dav/backup.v1`;
+    secretStore.writeWebdavSecret({ url: dottedDir, username: 'alice', password: 's3cret' });
+    dav.state.files.set('/dav/backup.v1/DSH_14Air_20261218000000.zip', createZip([
+      { name: 'backup-info.json', data: Buffer.from(JSON.stringify({ format: 'dsh-webdav-archive', version: 1 })) },
+    ]));
+    const plugins = await post({ action: 'plugins', url: `${dottedDir}/DSH_14Air_20261218000000.zip`, username: 'alice', password: '' });
+    assert.equal(plugins.status, 200, 'a dotted directory matches its backup file URLs');
+    assert.deepEqual((await plugins.json()).plugins, []);
+
+    secretStore.clearWebdavSecret();
     assert.equal(existsSync(secretFile), false);
   });
 

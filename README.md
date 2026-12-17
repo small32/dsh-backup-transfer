@@ -10,6 +10,7 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
 - **设置里的单独入口**：注册 `settings.section`（与 dshmarket 注册其设置项相同的机制），设置面板里出现「插件备份和迁移」一项，含连接、命名、备份、恢复、本地导入导出五个分组。
 - **自动命名的 ZIP 压缩包**：每次上传备份写入 `<backupName>_<machineName>_<YYYYMMDDHHMMSS>.zip`（本地时间、24 小时制），例如 `DSH_14Air_20261217111455.zip`。同一秒内连续备份两次会同名覆盖。
+- **单独备份某个（或某几个）插件**：备份分组里列出当前 profile 的第三方插件（带复选框，可全选/全不选，`link:` 插件标为「符号链接，保留原样」）。勾选一个或几个后「上传所选插件」/「导出所选 ZIP」：压缩包只含所选插件的 `plugins/<名字>/…`（profile 配置照常写入，格式与整包相同），文件名为 `DSH-<插件名>_<机器名>_<时间戳>.zip`（选多个时为 `DSH-picked-<N>_…`）；恢复/导入时只列出并写回这些插件。`pluginsLocal` 动作负责列出本机插件。
 - **压缩包内容**：
   - `manifest.json` —— dshmarket 格式的 `dsh-profile-backup` 文档（仅配置、≤2 MB），保留互操作性；
   - `backup-info.json` —— 压缩包元数据；
@@ -19,11 +20,12 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
   - **完整写回所选**（两步确认）：把 `profile/` 配置与**勾选的插件**写回本机 profile，**需重启 DSH**；未勾选的插件不写回。
    - **仅写回配置**（两步确认）：只覆盖 `profile/` 配置文件，不动插件文件；显式拒绝归档里的 `profile/node_modules/`、`profile/.pnpm/` 与 `webdav.json` 密码文件。
   - **符号链接插件自动跳过**：若某插件在本机 `node_modules` 里是指向 profile 之外的符号链接（`link:` 开发插件），写回会穿出 profile，因此**跳过该插件并保留原链接**（清单里标为「符号链接，保留原样」、默认不勾选），结果里提示跳过了几个；本地开发不受影响。确需写回它时，先移除该符号链接再恢复。本地导入同理。
-- **连接管理**：填写 WebDAV 目录地址、用户名、密码；「保存连接」把密码存入本插件自己的 `~/.dsh/webdav-backup/webdav.json`（Unix 下目录 `0700`、文件 `0600`；不读也不写 dshmarket 的密码文件）；「测试连接」用 PROPFIND 验证；「清除密码」删除。目录 URL 的查询串（如 `?token=…`）会保留到上传/下载/列表请求。备份/列表/恢复/列插件时若密码留空，自动使用同一目录 + 同一用户名记住的密码；恢复与列插件用的是备份文件的完整 URL，会按其所在目录匹配（恢复时勾选「记住」写入的也是目录 URL，不是文件 URL）。
+  - **删除备份**：列表每条备份右侧有「删除」按钮，**点两次确认**后通过 WebDAV `DELETE` 从服务器永久删除该 `.zip`，列表自动刷新；五秒内再点第二次才生效，点备份本体可取消。服务端只接受**当前备份目录内的 `.zip`**（同源、非子目录），拒绝删除其他路径或非 zip 文件；删除同样遵循地址策略、跟随重定向且跨源不转发凭据。
+- **连接管理**：填写 WebDAV 目录地址、用户名、密码；「保存连接」把密码存入本插件自己的 `~/.dsh/webdav-backup/webdav.json`（Unix 下目录 `0700`、文件 `0600`；不读也不写 dshmarket 的密码文件）；「测试连接」用 PROPFIND 验证；「清除密码」删除。目录 URL 的查询串（如 `?token=…`）会保留到上传/下载/列表请求。备份/列表/恢复/列插件时若密码留空，自动使用同一目录 + 同一用户名记住的密码；恢复与列插件用的是备份文件的完整 URL，会按其所在目录匹配（恢复时勾选「记住」写入的也是目录 URL，不是文件 URL）；只有 `.zip` 结尾的 URL 才当作文件，带点号的目录名（如 `/dav/backup.v1`）不会被误判；旧版存成文件 URL 的密码记录在读取时自动归一化为所在目录。
 - **本地 ZIP 导出/导入**：「导出 ZIP（下载到本机）」把当前配置与插件打包成与 WebDAV 备份**完全相同格式**的 ZIP，经浏览器下载保存；「选择本机 .zip 文件」后同样列出该压缩包的插件复选框（默认勾选非链接插件），再「完整写回所选」（写回配置 + 勾选的插件）或「仅写回配置」（两步确认）写回本机。导出与 WebDAV 备份、导入与 WebDAV 恢复可互相替代——同一压缩包两种通道通用。
 - **命名管理**：`backupName`、`machineName` 在设置页里填写并「保存命名」——通过 DSH 的 `configEditor` 写进本插件在 `cordis.patch.yml` 里的配置行，插件自动重新加载。
 - http 与 https 目标共用同一套可配置地址策略（见「配置」）；https 仍用 Node 默认证书校验。
-- 支持 HTTP Basic 认证（不支持 Digest）、自动 `MKCOL` 创建父目录、`PUT` 上传、`GET` 下载、`PROPFIND` 列表；MKCOL/PUT/GET/PROPFIND 都跟随 301/302/303/307/308 重定向并在每一跳重新执行地址策略，跨源重定向不转发凭据。列表按重定向后的最终目录解析。
+- 支持 HTTP Basic 认证（不支持 Digest）、自动 `MKCOL` 创建父目录、`PUT` 上传、`GET` 下载、`PROPFIND` 列表、`DELETE` 删除备份；MKCOL/PUT/GET/PROPFIND/DELETE 都跟随 301/302/303/307/308 重定向并在每一跳重新执行地址策略，跨源重定向不转发凭据。列表按重定向后的最终目录解析。
 
 ## 使用
 
@@ -33,8 +35,8 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
    > 所填地址就是**备份文件夹**：备份文件以自动生成的名字写入该文件夹内（文件夹不存在时自动创建）。无需填写具体文件名，也不要指望它指向上一级目录。
 4. 在「备份命名」里确认/修改备份基础名与机器名，点「保存命名」。
-5. 点「上传备份」：生成新的时间戳 ZIP 并上传，消息里显示文件名与插件/文件数。
-6. 点「刷新列表」列出已有备份；选中一个后会列出该压缩包的插件复选框（默认勾选非链接插件，可勾选要写回的插件），再点「完整写回所选」（写回配置 + 勾选的插件）或「仅写回配置」（各需再点一次确认），完成后**重启 DSH**。
+5. 点「上传备份」：生成新的时间戳 ZIP 并上传，消息里显示文件名与插件/文件数。只备份部分插件：在「单独备份插件」里勾选一个或几个插件（可「全选/全不选」），点「上传所选插件」上传，或点「导出所选 ZIP」下载到本机。
+6. 点「刷新列表」列出已有备份；选中一个后会列出该压缩包的插件复选框（默认勾选非链接插件，可勾选要写回的插件），再点「完整写回所选」（写回配置 + 勾选的插件）或「仅写回配置」（各需再点一次确认），完成后**重启 DSH**。要删掉某个备份，点该行右侧「删除」，再点一次「确认删除」（五秒内），列表会自动刷新；删除不可撤销。
 7. （可选，无需 WebDAV）在「本地 ZIP 导入导出」里：点「导出 ZIP（下载到本机）」保存当前备份压缩包；或选择本机 `.zip` 文件后同样列出插件复选框，再「完整写回所选」（配置 + 勾选的插件）/「仅写回配置」（两步确认）导入写回。压缩包格式与 WebDAV 备份完全一致。
 
 > 完整写回是离线恢复：插件文件原样放回 `node_modules`，但插件的**依赖**仍需 pnpm 安装（完整写回后若依赖缺失，请重装一次插件或运行 `pnpm install`）。`link:` 插件写回后其链接地址可能指向原机器路径。
@@ -86,11 +88,11 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
 ## 兼容性
 
-- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 与 `0.3.0-rc.4` 上验证通过（46 项单元测试 + 真实 Cordis/WebServer 集成测试）；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
+- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 与 `0.3.0-rc.4` 上验证通过（50 项单元测试 + 真实 Cordis/WebServer 集成测试）；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
 - **不依赖 dshmarket**：不再改写 dshmarket 路由、不读取 dshmarket 的备份/密码模块、不拦截 dshmarket 界面。
 - 客户端依赖设置面板的 `settings.section` / `settings.section.icon` 插槽与 `dsh-client-locale` 语言服务（DSH 0.3.0 自带）。
 - 备份压缩包格式 `dsh-webdav-archive` v1，与旧插件 `dshmarket-http-webdav` 生成的 `.zip` 相同——**旧的 ZIP 备份仍可用本插件完整写回或仅写回配置**；`backup-info.json` 版本号大于 1 的未来格式会被拒绝；旧版单文件 `.json` 备份本插件不恢复（只认 `.zip`）。
-- 验证情况：单元测试（46 项）、真实 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-host-webserver` 集成测试、以及基于 react-dom/server 的设置页渲染测试均通过。安装后在运行中的 DSH 里确认路由已注册并受登录认证保护；**未**在真实设置页里用鼠标点击验证完整流程，也未用真实第三方 WebDAV 服务测试。
+- 验证情况：单元测试（50 项）、真实 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-host-webserver` 集成测试、以及基于 react-dom/server 的设置页渲染测试均通过。安装后在运行中的 DSH 里确认路由已注册并受登录认证保护；**未**在真实设置页里用鼠标点击验证完整流程，也未用真实第三方 WebDAV 服务测试。
 
 ## 安装
 
@@ -117,7 +119,7 @@ cd D:\Documents\deepseek-harness\default-workspace\dsh-backup-transfer
 node --test test/webdav.test.mjs
 ```
 
-覆盖：地址分类与白名单、时间戳/机器名命名与查询串保留、`webdavParentCollections`、profile 备份文档与截断降级、ZIP 编解码（往返/CRC/条目名安全/解压上限）、压缩包收集与密钥/日志排除、跳过项报告、完整/仅配置写回与 scope 绕过防护、压缩包插件清单与按插件选择写回（完整写回只写勾选的插件）、符号链接插件跳过（保留 link: 开发链接）、预校验与版本校验、scoped 插件命名、对本地模拟 WebDAV 服务器的上传/下载/列表/重定向/401/403/404/超时、`remember`/`forget` 密码存储与文件权限、记住的目录密码对备份文件 URL 的回退（含旧版存成文件 URL 的兼容）、同源校验、`info`/`test`/`settings`/`export`/`import`/`plugins` 动作与导入 preview、策略拒绝与解压炸弹拒绝。测试用临时 `DSH_HOME`，不触碰真实密码文件与 profile。
+覆盖：地址分类与白名单、时间戳/机器名命名与查询串保留、`webdavParentCollections`、profile 备份文档与截断降级、ZIP 编解码（往返/CRC/条目名安全/解压上限）、压缩包收集与密钥/日志排除、跳过项报告、完整/仅配置写回与 scope 绕过防护、压缩包插件清单与按插件选择写回（完整写回只写勾选的插件）、符号链接插件跳过（保留 link: 开发链接）、预校验与版本校验、scoped 插件命名、对本地模拟 WebDAV 服务器的上传/下载/列表/重定向/401/403/404/超时、`remember`/`forget` 密码存储与文件权限、记住的目录密码对备份文件 URL 的回退（含旧版存成文件 URL 的兼容）、同源校验、`info`/`test`/`settings`/`export`/`import`/`plugins`/`delete`/`pluginsLocal`/`backup-plugin` 动作与导入 preview、单插件或多选插件备份（只打包所选、恢复只写所选、未知/空选择被拒）、删除目标必须在当前目录内（非 zip/跨目录被拒）、策略拒绝与解压炸弹拒绝。测试用临时 `DSH_HOME`，不触碰真实密码文件与 profile。
 
 真实 Cordis + WebServer 集成测试（Electron 运行时，临时 profile 与 `DSH_HOME`）：
 
@@ -140,11 +142,11 @@ Remove-Item Env:\DSHM_WEBDAV_CLIENT
 
 - `index.js`：Host 插件入口，注册路由、解析 profile、接线 `configEditor`。
 - `client.js`：Client 插件入口，注册设置项并渲染 React 设置面板。
-- `lib/policy.js`：地址策略、`WebdavUrlError`、设置校验、时间戳与文件命名。
+- `lib/policy.js`：地址策略、`WebdavUrlError`、设置校验、时间戳与文件命名、删除目标目录内校验。
 - `lib/backup.js`：profile 配置快照（`dsh-profile-backup` 文档）与父集合计算。
-- `lib/client.js`：WebDAV 上传/下载/PROPFIND 列表与 multistatus 解析。
+- `lib/client.js`：WebDAV 上传/下载/PROPFIND 列表与 DELETE 删除，multistatus 解析。
 - `lib/zip.js`：无依赖 ZIP 写入/读取（CRC 校验、条目名安全）。
-- `lib/archive.js`：压缩包收集与写回解包（完整/仅配置、按插件选择写回）、压缩包内插件清单。
+- `lib/archive.js`：压缩包收集（整包或所选插件）与写回解包（完整/仅配置、按插件选择写回）、压缩包内插件清单、本机 profile 插件清单。
 - `lib/secret.js`：本插件自己的记住密码存储。
 - `lib/routes.js`：`POST /dsh-backup-transfer/api` 处理器（info/remember/forget/settings/test/backup/list/plugins/restore/export 与本地导入）。
 - `locale/zh.json`、`locale/en.json`、`locale/ja.json`：插件详情页元数据。

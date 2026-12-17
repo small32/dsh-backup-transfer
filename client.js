@@ -71,6 +71,19 @@ window.__ModuleLoader__.load({
         selectNone: '全不选',
         skippedPlugins: '个插件被跳过（符号链接，保留原样）',
         symlinkedMarker: '符号链接，保留原样',
+        deleteBackup: '删除',
+        confirmDelete: '确认删除',
+        deleteHint: '从 WebDAV 服务器永久删除这个备份文件（无法撤销）。',
+        deleting: '删除中…',
+        deleted: '已删除备份',
+        singleBackup: '单独备份插件',
+        singleHint: '勾选一个或几个插件，只把它们打包成 ZIP；profile 配置一并写入，恢复时与整包相同（只写回勾选的插件）。',
+        noLocalPlugins: '当前 profile 没有检测到第三方插件。',
+        selectPlugin: '选择插件',
+        uploadPlugin: '上传所选插件',
+        exportPlugin: '导出所选 ZIP',
+        pluginDone: '所选插件备份已上传',
+        pluginExportDone: '所选插件 ZIP 已导出',
       },
       en: {
         nav: 'Plugin Backup & Migration',
@@ -124,6 +137,19 @@ window.__ModuleLoader__.load({
         selectNone: 'Clear',
         skippedPlugins: 'plugins skipped (symlinked, kept as-is)',
         symlinkedMarker: 'symlinked, kept as-is',
+        deleteBackup: 'Delete',
+        confirmDelete: 'Confirm delete',
+        deleteHint: 'Permanently delete this backup from the WebDAV server (cannot be undone).',
+        deleting: 'Deleting…',
+        deleted: 'Backup deleted',
+        singleBackup: 'Back up picked plugins',
+        singleHint: 'Tick one or several plugins to pack only them into a ZIP; the profile configuration is included too, and restore works like a full archive (only the ticked plugins are written back).',
+        noLocalPlugins: 'No third-party plugins were found in this profile.',
+        selectPlugin: 'Select a plugin',
+        uploadPlugin: 'Upload selected',
+        exportPlugin: 'Export selected ZIP',
+        pluginDone: 'Selected-plugin backup uploaded',
+        pluginExportDone: 'Selected-plugin ZIP exported',
       },
       ja: {
         nav: 'プラグインのバックアップと移行',
@@ -177,6 +203,19 @@ window.__ModuleLoader__.load({
         selectNone: 'すべて解除',
         skippedPlugins: 'プラグインをスキップ（シンボリックリンクを維持）',
         symlinkedMarker: 'シンボリックリンク（維持）',
+        deleteBackup: '削除',
+        confirmDelete: '削除を確認',
+        deleteHint: 'WebDAV サーバーからこのバックアップを完全に削除します（取り消せません）。',
+        deleting: '削除中…',
+        deleted: 'バックアップを削除しました',
+        singleBackup: 'プラグインを個別バックアップ',
+        singleHint: '1 つまたは複数のプラグインを選んで ZIP に固めます。profile 設定も含まれ、復元は全体バックアップと同じです（選んだプラグインのみ書き戻されます）。',
+        noLocalPlugins: 'この profile にサードパーティプラグインはありません。',
+        selectPlugin: 'プラグインを選択',
+        uploadPlugin: '選択をアップロード',
+        exportPlugin: '選択 ZIP をエクスポート',
+        pluginDone: '選択プラグインのバックアップをアップロードしました',
+        pluginExportDone: '選択プラグインの ZIP をエクスポートしました',
       },
     };
 
@@ -206,6 +245,11 @@ window.__ModuleLoader__.load({
 .dwb-item[aria-selected="true"]{border-color:var(--dsw-alias-brand-primary,#3f8aa6);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1))}
 .dwb-item-name{display:block;font-size:13px;font-weight:500;word-break:break-all}
 .dwb-item-meta{display:block;margin-top:2px;font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}
+.dwb-entry{display:flex;align-items:center;gap:6px}
+.dwb-entry .dwb-item{flex:1;min-width:0}
+.dwb-delete{font:inherit;font-size:12px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.4));background:transparent;color:var(--dsw-alias-state-error-primary,#c0392b);cursor:pointer;white-space:nowrap}
+.dwb-delete[data-confirm]{background:var(--dsw-alias-state-error-primary,#c0392b);border-color:transparent;color:#fff}
+.dwb-delete:disabled{opacity:.5;cursor:default}
 `;
 
     function post(body) {
@@ -294,6 +338,14 @@ window.__ModuleLoader__.load({
       const webdavKey = useRef('');
       const [localPicker, setLocalPicker] = useState(null);
       const localKey = useRef('');
+      // Delete confirmation is per list row; a second click within five
+      // seconds commits the deletion.
+      const [armedDelete, setArmedDelete] = useState(-1);
+      const deleteTimer = useRef(0);
+      // Third-party plugins found in the current profile, for the picked-plugin
+      // backup (one or several). Loaded once on mount; `null` means loading.
+      const [localPlugins, setLocalPlugins] = useState(null);
+      const [selectedPlugins, setSelectedPlugins] = useState([]);
 
       const disarm = () => {
         setArmed(null);
@@ -303,6 +355,10 @@ window.__ModuleLoader__.load({
         setArmedLocal(null);
         window.clearTimeout(importTimer.current);
       };
+      const disarmDelete = () => {
+        setArmedDelete(-1);
+        window.clearTimeout(deleteTimer.current);
+      };
       // Changing connection details invalidates the loaded list so a stale
       // selected URL can never be restored with the new credentials.
       const invalidateConnection = () => {
@@ -310,6 +366,7 @@ window.__ModuleLoader__.load({
         setDirectory('');
         setSelected(-1);
         disarm();
+        disarmDelete();
         setRestoreMsg(null);
       };
 
@@ -335,10 +392,18 @@ window.__ModuleLoader__.load({
         }).catch((error) => {
           if (!cancelled) setConnMsg({ text: error.message, error: true });
         });
+        post({ action: 'pluginsLocal' }).then((data) => {
+          if (cancelled) return;
+          const list = Array.isArray(data.plugins) ? data.plugins : [];
+          setLocalPlugins(list);
+        }).catch(() => {
+          if (!cancelled) setLocalPlugins([]);
+        });
         return () => {
           cancelled = true;
           window.clearTimeout(armTimer.current);
           window.clearTimeout(importTimer.current);
+          window.clearTimeout(deleteTimer.current);
         };
       }, []);
 
@@ -359,6 +424,7 @@ window.__ModuleLoader__.load({
             setDirectory(typeof data.directory === 'string' ? data.directory : '');
             setSelected(-1);
             disarm();
+            disarmDelete();
             setRestoreMsg(null);
           })
           .catch((error) => {
@@ -410,6 +476,69 @@ window.__ModuleLoader__.load({
         // Deferred so this run's busy flag clears before the list load starts.
         window.setTimeout(() => loadList(url.trim()), 0);
       }, setBackupMsg);
+
+      /** Toggle one plugin in the picked-plugin backup selection. */
+      const togglePlugin = (name, checked) => setSelectedPlugins((prev) => {
+        const next = new Set(prev);
+        if (checked) next.add(name); else next.delete(name);
+        return [...next];
+      });
+      const selectAllPlugins = (all) => setSelectedPlugins(all && localPlugins !== null ? localPlugins.map((plugin) => plugin.name) : []);
+
+      /** Upload a ZIP containing only the picked plugin(s). */
+      const uploadPlugin = () => run('backup-plugin', {
+        action: 'backup-plugin', url: url.trim(), username, password, remember, plugins: selectedPlugins,
+      }, (data) => {
+        const archive = data.archive !== null && typeof data.archive === 'object' ? data.archive : {};
+        const skipped = Number(archive.skippedCount) || 0;
+        setBackupMsg({
+          text: `${t('pluginDone')}: ${selectedPlugins.join(', ')} → ${data.file.name} (${archive.files} ${t('files')}${skipped > 0 ? ` · ${skipped} skipped` : ''})`,
+          error: skipped > 0,
+        });
+        window.setTimeout(() => loadList(url.trim()), 0);
+      }, setBackupMsg);
+
+      /** Download a ZIP containing only the picked plugin(s) (same archive format). */
+      function exportPlugin() {
+        if (selectedPlugins.length === 0) return;
+        setBusy('export-plugin');
+        setBackupMsg({ text: t('working'), error: false });
+        fetch(API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'export', plugins: selectedPlugins }),
+        })
+          .then(async (response) => {
+            if (!response.ok) {
+              const data = await response.json().catch(() => null);
+              throw new Error(data !== null && typeof data.error === 'string' && data.error !== ''
+                ? data.error : `HTTP ${response.status}`);
+            }
+            const blob = await response.blob();
+            const disposition = response.headers.get('content-disposition') ?? '';
+            const starred = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+            const plain = /filename="([^"]+)"/i.exec(disposition);
+            let name = `${selectedPlugins.join('_')}.zip`;
+            try {
+              if (starred !== null) name = decodeURIComponent(starred[1]);
+              else if (plain !== null) name = plain[1];
+            } catch { /* keep the default name */ }
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = objectUrl;
+            anchor.download = name;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+            setBackupMsg({ text: `${t('pluginExportDone')}: ${selectedPlugins.join(', ')} → ${name} (${formatBytes(blob.size)})`, error: false });
+          })
+          .catch((error) => setBackupMsg({
+            text: error instanceof Error && error.message !== '' ? error.message : String(error),
+            error: true,
+          }))
+          .finally(() => setBusy(''));
+      }
 
       const chosenFile = selected >= 0 && files !== null && selected < files.length ? files[selected] : null;
       const chosenUrl = chosenFile !== null && typeof chosenFile.url === 'string' ? chosenFile.url : null;
@@ -527,6 +656,42 @@ window.__ModuleLoader__.load({
           ),
         );
       };
+
+      /**
+       * Two-step delete of one listed backup. The host re-checks that the
+       * target is a `.zip` directly inside the current backup folder, so a
+       * crafted request cannot delete arbitrary resources on the server.
+       */
+      function deleteBackup(index) {
+        const file = files !== null && index >= 0 && index < files.length ? files[index] : null;
+        if (file === null || typeof file.url !== 'string' || busyNow) return;
+        if (armedDelete !== index) {
+          disarm(); // never leave a restore confirmation armed at the same time
+          setArmedDelete(index);
+          window.clearTimeout(deleteTimer.current);
+          deleteTimer.current = window.setTimeout(disarmDelete, 5000);
+          setRestoreMsg({ text: `${t('deleteHint')} ${t('confirmDelete')}?`, error: false });
+          return;
+        }
+        setBusy('delete');
+        setRestoreMsg({ text: t('working'), error: false });
+        post({ action: 'delete', url: url.trim(), directory, username, password, target: file.url })
+          .then(() => {
+            setRestoreMsg({ text: `${t('deleted')}: ${file.name}`, error: false });
+            setSelected(-1);
+            disarm();
+            disarmDelete();
+            window.setTimeout(() => loadList(url.trim()), 0);
+          })
+          .catch((error) => {
+            disarmDelete();
+            setRestoreMsg({
+              text: error instanceof Error && error.message !== '' ? error.message : String(error),
+              error: true,
+            });
+          })
+          .finally(() => setBusy(''));
+      }
 
       function restore(scope) {
         if (chosenUrl === null) return;
@@ -716,6 +881,41 @@ window.__ModuleLoader__.load({
             onClick: uploadBackup, disabled: busyNow || url.trim() === '',
           }, busy === 'backup' ? t('working') : t('uploadBackup')),
         ),
+        h('h3', { className: 'dwb-group-title', style: { marginTop: '18px' } }, t('singleBackup')),
+        h('p', { className: 'dwb-group-hint' }, t('singleHint')),
+        localPlugins === null
+          ? h('p', { className: 'dwb-msg' }, t('loading'))
+          : localPlugins.length === 0
+            ? h('p', { className: 'dwb-msg' }, t('noLocalPlugins'))
+            : h('div', null,
+              h('div', { className: 'dwb-plugin-list' },
+                localPlugins.map((plugin) => h('label', { className: 'dwb-check', key: plugin.name },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: selectedPlugins.includes(plugin.name),
+                    onChange: (event) => togglePlugin(plugin.name, event.target.checked),
+                    disabled: busyNow,
+                  }),
+                  h('span', null, plugin.symlinked ? `${plugin.name} · ${t('symlinkedMarker')}` : plugin.name),
+                )),
+              ),
+              h('div', { className: 'dwb-row' },
+                h('button', { type: 'button', className: 'dwb-btn', onClick: () => selectAllPlugins(true), disabled: busyNow }, t('selectAll')),
+                h('button', { type: 'button', className: 'dwb-btn', onClick: () => selectAllPlugins(false), disabled: busyNow }, t('selectNone')),
+              ),
+              h('div', { className: 'dwb-row' },
+                h('button', {
+                  type: 'button', className: 'dwb-btn',
+                  onClick: uploadPlugin,
+                  disabled: busyNow || url.trim() === '' || selectedPlugins.length === 0,
+                }, busy === 'backup-plugin' ? t('working') : t('uploadPlugin')),
+                h('button', {
+                  type: 'button', className: 'dwb-btn',
+                  onClick: exportPlugin,
+                  disabled: busyNow || selectedPlugins.length === 0,
+                }, busy === 'export-plugin' ? t('working') : t('exportPlugin')),
+              ),
+            ),
         statusNode(backupMsg),
       ),
       h('section', { className: 'dwb-group' },
@@ -729,15 +929,24 @@ window.__ModuleLoader__.load({
             ? h('p', { className: 'dwb-msg' }, t('listEmpty'))
             : h('ul', { className: 'dwb-list' },
               files.map((file, index) => h('li', { key: `${file.name}-${index}` },
-                h('button', {
-                  type: 'button', className: 'dwb-item',
-                  'aria-selected': index === selected ? 'true' : 'false',
-                  onClick: () => { setSelected(index); disarm(); },
-                },
-                h('span', { className: 'dwb-item-name' }, file.name),
-                h('span', { className: 'dwb-item-meta' },
-                  [formatBytes(file.size), formatWhen(file.lastModified)].filter(part => part !== '').join(' · '),
-                )))),
+                h('div', { className: 'dwb-entry' },
+                  h('button', {
+                    type: 'button', className: 'dwb-item',
+                    'aria-selected': index === selected ? 'true' : 'false',
+                    onClick: () => { setSelected(index); disarm(); disarmDelete(); },
+                  },
+                  h('span', { className: 'dwb-item-name' }, file.name),
+                  h('span', { className: 'dwb-item-meta' },
+                    [formatBytes(file.size), formatWhen(file.lastModified)].filter(part => part !== '').join(' · '),
+                  )),
+                  h('button', {
+                    type: 'button', className: 'dwb-delete',
+                    'data-confirm': armedDelete === index ? '' : undefined,
+                    title: t('deleteHint'),
+                    onClick: () => deleteBackup(index),
+                    disabled: busyNow,
+                  }, busy === 'delete' && armedDelete === index ? t('deleting') : armedDelete === index ? t('confirmDelete') : t('deleteBackup')),
+                ))),
         ),
         pickerNode(webdavPicker, toggleWebdavPlugin, setAllWebdavPlugins),
         chosenUrl !== null

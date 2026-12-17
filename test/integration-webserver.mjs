@@ -17,12 +17,14 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-transfer-integration-'));
 const tmpProfile = join(tmpRoot, 'profile');
 mkdirSync(tmpProfile, { recursive: true });
 writeFileSync(join(tmpProfile, 'package.json'), JSON.stringify({
-  name: 'dsh-profile-integration', private: true, dependencies: { demo: '1.0.0' },
+  name: 'dsh-profile-integration', private: true, dependencies: { demo: '1.0.0', extra: '1.0.0' },
 }));
 writeFileSync(join(tmpProfile, 'settings.txt'), 'integration\n');
 mkdirSync(join(tmpProfile, 'node_modules', 'demo'), { recursive: true });
 writeFileSync(join(tmpProfile, 'node_modules', 'demo', 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }));
 writeFileSync(join(tmpProfile, 'node_modules', 'demo', 'index.js'), 'module.exports = "demo";\n');
+mkdirSync(join(tmpProfile, 'node_modules', 'extra'), { recursive: true });
+writeFileSync(join(tmpProfile, 'node_modules', 'extra', 'index.js'), 'module.exports = "extra";\n');
 process.env.DSH_HOME = join(tmpRoot, 'home');
 process.env.DSH_PROFILE_DIR = tmpProfile;
 process.env.DSH_PROFILE = 'desktop';
@@ -42,6 +44,10 @@ function startDavServer({ username, password } = {}) {
       }
       if (req.method === 'MKCOL') { state.collections.add(target.pathname); res.writeHead(201); res.end(); return; }
       if (req.method === 'PUT') { state.files.set(target.pathname, body); res.writeHead(201); res.end(); return; }
+      if (req.method === 'DELETE') {
+        if (!state.files.has(target.pathname)) { res.writeHead(404); res.end('missing'); return; }
+        state.files.delete(target.pathname); res.writeHead(204); res.end(); return;
+      }
       if (req.method === 'PROPFIND') {
         const dirPath = target.pathname.endsWith('/') ? target.pathname : `${target.pathname}/`;
         const entries = [`<D:response><D:href>${dirPath}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>`];
@@ -117,7 +123,7 @@ try {
   console.log('POST backup ->', upload.status, JSON.stringify(uploadBody.file), JSON.stringify(uploadBody.archive));
   assert.equal(upload.status, 200);
   assert.match(uploadBody.file.name, /^DSH_14Air_\d{14}\.zip$/);
-  assert.equal(uploadBody.archive.plugins, 1);
+  assert.equal(uploadBody.archive.plugins, 2);
   const zipEntries = readZip(dav.state.files.get(`/dav/dsh/${uploadBody.file.name}`));
   assert.equal(JSON.parse(zipEntries.get('manifest.json').data.toString('utf8')).format, 'dsh-profile-backup');
   assert.equal(zipEntries.get('plugins/demo/index.js').data.toString('utf8'), 'module.exports = "demo";\n');
@@ -135,8 +141,68 @@ try {
   const pluginsBody = await pluginsListed.json();
   console.log('POST plugins ->', pluginsListed.status, JSON.stringify(pluginsBody.plugins));
   assert.equal(pluginsListed.status, 200);
-  assert.deepEqual(pluginsBody.plugins.map((plugin) => plugin.name), ['demo']);
+  assert.deepEqual(pluginsBody.plugins.map((plugin) => plugin.name), ['demo', 'extra']);
   assert.ok(pluginsBody.plugins[0].files >= 1 && pluginsBody.plugins[0].bytes > 0);
+
+  // Delete one backup, through the real WebServer, then verify it is gone.
+  // Use a separate folder so the main backup stays available to later checks.
+  const trashDir = `http://127.0.0.1:${dav.port}/dav/dsh-trash/`;
+  const disposable = await post(plugin.ROUTE_PATH, { action: 'backup', url: trashDir, username: 'alice', password: 's3cret', remember: false });
+  assert.equal(disposable.status, 200);
+  const disposableBody = await disposable.json();
+  const outside = await post(plugin.ROUTE_PATH, { action: 'delete', url: trashDir, username: 'alice', password: 's3cret', target: uploadBody.file.url });
+  console.log('POST delete (outside folder) ->', outside.status);
+  assert.equal(outside.status, 400, 'a backup outside the listed folder cannot be deleted');
+  assert.equal(dav.state.files.has(`/dav/dsh-trash/${disposableBody.file.name}`), true, 'refused delete left the backup alone');
+  const removed = await post(plugin.ROUTE_PATH, { action: 'delete', url: trashDir, username: 'alice', password: 's3cret', target: disposableBody.file.url });
+  console.log('POST delete ->', removed.status);
+  assert.equal(removed.status, 200);
+  assert.equal(dav.state.files.has(`/dav/dsh-trash/${disposableBody.file.name}`), false, 'the DELETE request removed the file');
+  assert.ok(dav.state.requests.some(entry => entry.method === 'DELETE' && entry.path === `/dav/dsh-trash/${disposableBody.file.name}`), 'a real DELETE reached the WebDAV server');
+
+  // Picked-plugin backup: list local plugins, upload only the chosen subset.
+  const localPlugins = await post(plugin.ROUTE_PATH, { action: 'pluginsLocal' });
+  const localPluginsBody = await localPlugins.json();
+  console.log('POST pluginsLocal ->', localPlugins.status, localPluginsBody.plugins?.map(entry => entry.name).join(', '));
+  assert.equal(localPlugins.status, 200);
+  assert.deepEqual(localPluginsBody.plugins.map(entry => entry.name), ['demo', 'extra']);
+
+  const pickedUpload = await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', remember: false, plugins: ['demo', 'extra'] });
+  const pickedUploadBody = await pickedUpload.json();
+  console.log('POST backup-plugin (2 plugins) ->', pickedUpload.status, JSON.stringify(pickedUploadBody.file));
+  assert.equal(pickedUpload.status, 200);
+  assert.deepEqual(pickedUploadBody.plugins, ['demo', 'extra']);
+  assert.match(pickedUploadBody.file.name, /^DSH-picked-2_14Air_\d{14}\.zip$/);
+  const pickedEntries = readZip(dav.state.files.get(`/dav/dsh/${pickedUploadBody.file.name}`));
+  assert.equal(pickedEntries.has('plugins/demo/index.js'), true);
+  assert.equal(pickedEntries.has('plugins/extra/index.js'), true);
+  assert.ok(pickedEntries.has('profile/package.json'));
+  assert.ok(pickedEntries.has('backup-info.json'));
+  assert.ok(pickedEntries.has('manifest.json'));
+
+  const oneUpload = await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', remember: false, plugins: ['extra'] });
+  const oneUploadBody = await oneUpload.json();
+  console.log('POST backup-plugin (1 plugin) ->', oneUpload.status, JSON.stringify(oneUploadBody.file));
+  assert.equal(oneUpload.status, 200);
+  assert.match(oneUploadBody.file.name, /^DSH-extra_14Air_\d{14}\.zip$/);
+  const oneEntries = readZip(dav.state.files.get(`/dav/dsh/${oneUploadBody.file.name}`));
+  assert.equal(oneEntries.has('plugins/extra/index.js'), true);
+  assert.equal(oneEntries.has('plugins/demo/index.js'), false, 'unpicked plugin is left out');
+  // Its archive lists just that plugin for restore.
+  const oneListed = await post(plugin.ROUTE_PATH, { action: 'plugins', url: oneUploadBody.file.url, username: 'alice', password: 's3cret' });
+  assert.deepEqual((await oneListed.json()).plugins.map(entry => entry.name), ['extra']);
+
+  assert.equal((await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', plugins: ['nope'] })).status, 400);
+  assert.equal((await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', plugins: [] })).status, 400);
+
+  // Local export of a picked subset.
+  const pickedExport = await post(plugin.ROUTE_PATH, { action: 'export', plugins: ['extra'] });
+  assert.equal(pickedExport.status, 200);
+  const pickedExportBytes = Buffer.from(await pickedExport.arrayBuffer());
+  const pickedExportEntries = readZip(pickedExportBytes);
+  assert.equal(pickedExportEntries.has('plugins/extra/index.js'), true);
+  assert.equal(pickedExportEntries.has('plugins/demo/index.js'), false);
+  console.log('POST export (picked) ->', pickedExport.status, pickedExportBytes.length, 'bytes');
 
   const tested = await post(plugin.ROUTE_PATH, { action: 'test', url, username: 'alice', password: 's3cret' });
   const testedBody = await tested.json();
@@ -154,7 +220,7 @@ try {
   assert.equal(restore.status, 200);
   assert.equal(restoreBody.ok, true);
   assert.equal(restoreBody.restartRequired, true);
-  assert.deepEqual(restoreBody.restored.plugins, ['demo']);
+  assert.deepEqual(restoreBody.restored.plugins, ['demo', 'extra']);
   assert.deepEqual(restoreBody.restored.errors, []);
   assert.equal(readFileSync(join(tmpProfile, 'settings.txt'), 'utf8'), 'integration\n');
   assert.equal(readFileSync(join(tmpProfile, 'node_modules', 'demo', 'index.js'), 'utf8'), 'module.exports = "demo";\n');
@@ -174,6 +240,28 @@ try {
   const restoreRemembered = await post(plugin.ROUTE_PATH, { action: 'restore', url: uploadBody.file.url, username: 'alice', password: '', remember: false, scope: 'config' });
   console.log('POST restore (remembered password, file URL) ->', restoreRemembered.status);
   assert.equal(restoreRemembered.status, 200, 'restore uses the remembered directory password for a file URL');
+
+  // A legacy secret stored as a backup file URL: info must normalize it so the
+  // settings page lists the containing directory instead of `...zip/`.
+  writeFileSync(secretFile, JSON.stringify({ url: uploadBody.file.url, username: 'alice', password: 's3cret' }));
+  const legacyInfo = await post(plugin.ROUTE_PATH, { action: 'info' });
+  const legacyInfoBody = await legacyInfo.json();
+  console.log('POST info (legacy file-URL secret) ->', legacyInfoBody.secret?.url);
+  assert.equal(legacyInfoBody.secret.url, url, 'info normalizes a legacy file URL to its directory');
+  const legacyList = await post(plugin.ROUTE_PATH, { action: 'list', url: legacyInfoBody.secret.url, username: 'alice', password: '' });
+  console.log('POST list (legacy secret, normalized directory) ->', legacyList.status);
+  assert.equal(legacyList.status, 200, 'listing with the normalized directory and remembered password works');
+
+  // A directory whose name contains a dot is not mistaken for a file: the
+  // remembered password still matches its backup file URLs.
+  const dottedDirUrl = `http://127.0.0.1:${dav.port}/dav/backup.v1`;
+  const dottedRemember = await post(plugin.ROUTE_PATH, { action: 'remember', url: dottedDirUrl, username: 'alice', password: 's3cret' });
+  assert.equal(dottedRemember.status, 200);
+  dav.state.files.set('/dav/backup.v1/DSH_14Air_20261218000000.zip', dav.state.files.get(`/dav/dsh/${uploadBody.file.name}`));
+  const dottedPlugins = await post(plugin.ROUTE_PATH, { action: 'plugins', url: `${dottedDirUrl}/DSH_14Air_20261218000000.zip`, username: 'alice', password: '' });
+  console.log('POST plugins (dotted directory, file URL, empty password) ->', dottedPlugins.status);
+  assert.equal(dottedPlugins.status, 200, 'a dotted directory matches its backup file URLs');
+
   const forget = await post(plugin.ROUTE_PATH, { action: 'forget' });
   assert.equal(forget.status, 200);
 
@@ -212,7 +300,7 @@ try {
   console.log('POST import ->', imported.status, JSON.stringify(importedBody.restored));
   assert.equal(imported.status, 200);
   assert.equal(importedBody.ok, true);
-  assert.deepEqual(importedBody.restored.plugins, ['demo']);
+  assert.deepEqual(importedBody.restored.plugins, ['demo', 'extra']);
   assert.equal(readFileSync(join(tmpProfile, 'settings.txt'), 'utf8'), 'integration\n');
 
   // Large-body probe: production archives are tens of MB, so the real
@@ -233,7 +321,7 @@ try {
   const previewedBody = await previewed.json();
   console.log('POST import preview ->', previewed.status, JSON.stringify(previewedBody.plugins));
   assert.equal(previewed.status, 200);
-  assert.deepEqual(previewedBody.plugins.map((plugin) => plugin.name), ['demo']);
+  assert.deepEqual(previewedBody.plugins.map((plugin) => plugin.name), ['demo', 'extra']);
 
   // Selective write-back: a two-plugin archive restored with only `alpha`.
   const twoPluginZip = createZip([
