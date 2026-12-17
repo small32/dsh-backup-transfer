@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugin Backup & Migration",
+    "description": "Pack the profile configuration and every third-party plugin into a timestamped ZIP archive (<backupName>_<machineName>_<YYYYMMDDHHMMSS>.zip) and back it up to any http:// or https:// WebDAV server, including LAN NAS and self-hosted servers. In Settings → Plugin Backup & Migration you upload, list, and choose any backup to write back fully (plugin files + configuration) or configuration-only; restart DSH afterwards. It can also export the current configuration and plugins as a same-format ZIP saved to your machine, or import (write back) from a local .zip file — identical to the WebDAV backups, so the two restore each other. HTTP Basic authentication; plain http and private-network addresses are allowed by default and can be tightened in the profile's cordis.patch.yml. Warning: plain HTTP sends the backup contents and WebDAV password unencrypted, so only use it with servers you trust on a trusted network; a full write-back installs the plugin code from the backup, so only restore backups from sources you trust."
+  }
+}

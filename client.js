@@ -1,0 +1,679 @@
+/**
+ * Client half of dsh-backup.
+ *
+ * Registers the「插件备份和迁移」entry in the Settings panel (the
+ * `settings.section` slot, the same mechanism dshmarket uses for its own
+ * settings entry) and renders a React panel that drives the host route
+ * POST /dsh-backup/api: connection fields, remembered password,
+ * backup naming, upload, backup list, and restore (full write-back or
+ * configuration-only) with a two-step confirm.
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-backup',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect, useRef } = React;
+
+    const NS = 'dsh-backup';
+    const API = '/dsh-backup/api';
+
+    const DICT = {
+      zh: {
+        nav: '插件备份和迁移',
+        title: '插件备份和迁移',
+        subtitle: '把 profile 配置与全部第三方插件打包成带时间戳的 ZIP 压缩包，备份到任意 http:// 或 https:// WebDAV 服务器，或从服务器恢复。',
+        connection: '连接 WebDAV',
+        urlLabel: 'WebDAV 目录地址',
+        urlHint: '填写 WebDAV 文件夹地址，备份文件会写入该文件夹内（文件夹不存在时自动创建），文件名自动生成。',
+        usernameLabel: '用户名',
+        passwordLabel: '密码',
+        rememberLabel: '记住密码',
+        saveConnection: '保存连接',
+        testConnection: '测试连接',
+        clearPassword: '清除密码',
+        naming: '备份命名',
+        backupNameLabel: '备份基础名',
+        machineNameLabel: '机器名',
+        namingHint: '备份文件名形如 <基础名>_<机器名>_<时间戳>.zip；保存后插件会自动重新加载。',
+        saveNaming: '保存命名',
+        backup: '备份',
+        uploadBackup: '上传备份',
+        restore: '恢复',
+        refreshList: '刷新列表',
+        listEmpty: '这个目录里还没有 .zip 备份文件。先上传一次备份，或检查地址是否指向正确的目录。',
+        restoreFull: '完整写回所选',
+        restoreConfig: '仅写回配置',
+        confirmFull: '确认完整写回',
+        confirmConfig: '确认仅写回配置',
+        restoreFullHint: '完整写回会把压缩包里的插件文件与配置直接写回本机，覆盖现有内容。',
+        restoreConfigHint: '仅写回配置只覆盖 profile 配置文件，不动插件文件。',
+        cancel: '取消',
+        backupDone: '备份已上传',
+        restored: '写回完成',
+        restartNote: '请重启 DSH 使其生效。',
+        connectionSaved: '已记住密码',
+        connectionCleared: '已清除记住的密码',
+        namingSaved: '命名已保存',
+        testOk: '连接正常',
+        local: '本地 ZIP 导入导出',
+        localHint: '导出的 ZIP 与 WebDAV 备份的压缩包格式完全一致，可以互相恢复；导入会把压缩包里的内容写回本机。',
+        exportZip: '导出 ZIP（下载到本机）',
+        exportDone: 'ZIP 已导出',
+        chooseZip: '选择本机 .zip 文件',
+        loading: '正在读取…',
+        working: '正在处理…',
+        files: '个文件',
+        plugins: '个插件',
+      },
+      en: {
+        nav: 'Plugin Backup & Migration',
+        title: 'Plugin Backup & Migration',
+        subtitle: 'Pack the profile configuration and every third-party plugin into a timestamped ZIP archive, back it up to any http:// or https:// WebDAV server, and restore it from the server.',
+        connection: 'WebDAV connection',
+        urlLabel: 'WebDAV folder URL',
+        urlHint: 'Enter the WebDAV folder address; backup files are written inside it (the folder is created if missing) and named automatically.',
+        usernameLabel: 'Username',
+        passwordLabel: 'Password',
+        rememberLabel: 'Remember password',
+        saveConnection: 'Save connection',
+        testConnection: 'Test connection',
+        clearPassword: 'Clear password',
+        naming: 'Backup naming',
+        backupNameLabel: 'Backup base name',
+        machineNameLabel: 'Machine name',
+        namingHint: 'Backup files are named <base>_<machine>_<timestamp>.zip; saving reloads the plugin.',
+        saveNaming: 'Save naming',
+        backup: 'Backup',
+        uploadBackup: 'Upload backup',
+        restore: 'Restore',
+        refreshList: 'Refresh list',
+        listEmpty: 'No .zip backups in this folder yet. Upload one first, or check that the URL points at the right folder.',
+        restoreFull: 'Write back fully',
+        restoreConfig: 'Write back config only',
+        confirmFull: 'Confirm full write-back',
+        confirmConfig: 'Confirm config write-back',
+        restoreFullHint: 'Full write-back puts the archive\'s plugin files and configuration onto this machine, overwriting what is there.',
+        restoreConfigHint: 'Config-only write-back overwrites profile configuration files only; plugin files stay untouched.',
+        cancel: 'Cancel',
+        backupDone: 'Backup uploaded',
+        restored: 'Write-back complete',
+        restartNote: 'Restart DSH for the changes to take effect.',
+        connectionSaved: 'Password remembered',
+        connectionCleared: 'Remembered password cleared',
+        namingSaved: 'Naming saved',
+        testOk: 'Connection works',
+        local: 'Local ZIP export & import',
+        localHint: 'The exported ZIP has exactly the same format as a WebDAV backup, so the two can restore each other; importing writes the archive back onto this machine.',
+        exportZip: 'Export ZIP (download)',
+        exportDone: 'ZIP exported',
+        chooseZip: 'Choose a local .zip file',
+        loading: 'Reading…',
+        working: 'Working…',
+        files: 'files',
+        plugins: 'plugins',
+      },
+      ja: {
+        nav: 'プラグインのバックアップと移行',
+        title: 'プラグインのバックアップと移行',
+        subtitle: 'profile 設定とすべてのサードパーティプラグインをタイムスタンプ付き ZIP アーカイブに固め、http:// または https:// の WebDAV サーバーへバックアップし、サーバーから復元します。',
+        connection: 'WebDAV 接続',
+        urlLabel: 'WebDAV フォルダー URL',
+        urlHint: 'WebDAV フォルダーのアドレスを入力してください。バックアップファイルはそのフォルダー内に書き込まれます（フォルダーが未作成なら自動作成され）、ファイル名は自動生成されます。',
+        usernameLabel: 'ユーザー名',
+        passwordLabel: 'パスワード',
+        rememberLabel: 'パスワードを記憶する',
+        saveConnection: '接続を保存',
+        testConnection: '接続をテスト',
+        clearPassword: 'パスワードを消去',
+        naming: 'バックアップ命名',
+        backupNameLabel: 'ベース名',
+        machineNameLabel: 'マシン名',
+        namingHint: 'バックアップファイル名は <ベース名>_<マシン名>_<タイムスタンプ>.zip。保存するとプラグインが再読み込みされます。',
+        saveNaming: '命名を保存',
+        backup: 'バックアップ',
+        uploadBackup: 'アップロード',
+        restore: '復元',
+        refreshList: '一覧を更新',
+        listEmpty: 'このフォルダーにはまだ .zip バックアップがありません。先にアップロードするか、アドレスが正しいフォルダーを指しているか確認してください。',
+        restoreFull: '完全に書き戻す',
+        restoreConfig: '設定のみ書き戻す',
+        confirmFull: '完全な書き戻しを確認',
+        confirmConfig: '設定の書き戻しを確認',
+        restoreFullHint: '完全な書き戻しは、アーカイブ内のプラグインファイルと設定をこのマシンに直接書き込み、既存の内容を上書きします。',
+        restoreConfigHint: '設定のみの書き戻しは profile 設定ファイルのみを上書きし、プラグインファイルには触れません。',
+        cancel: 'キャンセル',
+        backupDone: 'バックアップをアップロードしました',
+        restored: '書き戻し完了',
+        restartNote: 'DSH を再起動すると反映されます。',
+        connectionSaved: 'パスワードを記憶しました',
+        connectionCleared: '記憶したパスワードを消去しました',
+        namingSaved: '命名を保存しました',
+        testOk: '接続は正常です',
+        local: 'ローカル ZIP 入出力',
+        localHint: 'エクスポートされる ZIP は WebDAV バックアップと完全に同一の形式で、互いに復元できます。インポートはアーカイブの内容をこのマシンに書き戻します。',
+        exportZip: 'ZIP をエクスポート（ダウンロード）',
+        exportDone: 'ZIP をエクスポートしました',
+        chooseZip: 'ローカルの .zip ファイルを選択',
+        loading: '読み込み中…',
+        working: '処理中…',
+        files: 'ファイル',
+        plugins: 'プラグイン',
+      },
+    };
+
+    const STYLE = `
+.dwb-section{display:flex;flex-direction:column;gap:20px;padding:4px 2px;max-width:720px}
+.dwb-group{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.25));border-radius:12px;padding:16px 18px;background:var(--dsw-alias-bg-layer-1,transparent)}
+.dwb-group-title{margin:0 0 4px;font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2328)}
+.dwb-group-hint{margin:0 0 12px;font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}
+.dwb-field{display:flex;flex-direction:column;gap:4px;margin:10px 0}
+.dwb-field label{font-size:12.5px;color:var(--dsw-alias-label-secondary,#6b7280)}
+.dwb-field input[type="text"],.dwb-field input[type="url"],.dwb-field input[type="password"]{height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.4));border-radius:8px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#1f2328);font:inherit;font-size:13px}
+.dwb-field input[type="file"]{font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#1f2328)}
+.dwb-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary,#1f2328);margin:10px 0}
+.dwb-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.dwb-btn{font:inherit;font-size:13px;height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.4));background:transparent;color:var(--dsw-alias-label-primary,inherit);cursor:pointer;white-space:nowrap}
+.dwb-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.12))}
+.dwb-btn:disabled{opacity:.5;cursor:default}
+.dwb-btn[data-primary]{background:var(--dsw-alias-brand-primary,#3f8aa6);border-color:transparent;color:#fff}
+.dwb-btn[data-danger]{background:var(--dsw-alias-state-error-primary,#c0392b);border-color:transparent;color:#fff}
+.dwb-msg{margin:10px 0 0;font-size:12.5px;color:var(--dsw-alias-label-secondary,#6b7280);word-break:break-word}
+.dwb-msg[data-error]{color:var(--dsw-alias-state-error-primary,#c0392b)}
+.dwb-list{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.dwb-item{display:block;width:100%;text-align:left;padding:9px 12px;border:1px solid transparent;border-radius:10px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dwb-item:hover{background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1))}
+.dwb-item[aria-selected="true"]{border-color:var(--dsw-alias-brand-primary,#3f8aa6);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1))}
+.dwb-item-name{display:block;font-size:13px;font-weight:500;word-break:break-all}
+.dwb-item-meta{display:block;margin-top:2px;font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}
+`;
+
+    function post(body) {
+      return fetch(API, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok || data === null || data.ok !== true) {
+          throw new Error(data !== null && typeof data.error === 'string' && data.error !== ''
+            ? data.error
+            : `HTTP ${response.status}`);
+        }
+        return data;
+      });
+    }
+
+    function formatBytes(size) {
+      if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return '';
+      if (size < 1024) return `${size} B`;
+      if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+      return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function formatWhen(iso) {
+      if (typeof iso !== 'string') return '';
+      const time = Date.parse(iso);
+      if (!Number.isFinite(time)) return '';
+      try {
+        return new Date(time).toLocaleString(undefined, {
+          year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        });
+      } catch {
+        return new Date(time).toLocaleString();
+      }
+    }
+
+    function Icon({ size = 16 }) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true,
+        style: { display: 'block', pointerEvents: 'none' },
+      },
+      h('path', {
+        d: 'M12 3a4.5 4.5 0 0 1 4.42 3.6A4 4 0 0 1 16 14.5H7a4 4 0 0 1-.42-7.98A4.5 4.5 0 0 1 12 3Z',
+        fill: 'none', stroke: 'currentColor', strokeWidth: '1.6',
+      }),
+      h('path', {
+        d: 'M12 10v8m0 0-3-3m3 3 3-3', fill: 'none', stroke: 'currentColor',
+        strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round',
+      }));
+    }
+
+    function Field({ label, children }) {
+      return h('div', { className: 'dwb-field' }, h('label', null, label), children);
+    }
+
+    function WebdavBackupSection({ t }) {
+      const [url, setUrl] = useState('');
+      const [username, setUsername] = useState('');
+      const [password, setPassword] = useState('');
+      const [remember, setRemember] = useState(true);
+      const [backupName, setBackupName] = useState('');
+      const [machineName, setMachineName] = useState('');
+      const [files, setFiles] = useState(null);
+      const [directory, setDirectory] = useState('');
+      const [selected, setSelected] = useState(-1);
+      const [busy, setBusy] = useState('');
+      // Per-group feedback so a result appears right under the buttons that
+      // produced it (the panel is tall; a single bottom message is off-screen).
+      const [connMsg, setConnMsg] = useState(null);
+      const [nameMsg, setNameMsg] = useState(null);
+      const [backupMsg, setBackupMsg] = useState(null);
+      const [restoreMsg, setRestoreMsg] = useState(null);
+      const [armed, setArmed] = useState(null); // 'full' | 'config' | null
+      const armTimer = useRef(0);
+      const [importFile, setImportFile] = useState(null);
+      const [localMsg, setLocalMsg] = useState(null);
+      const [armedLocal, setArmedLocal] = useState(null); // 'full' | 'config' | null
+      const importTimer = useRef(0);
+
+      const disarm = () => {
+        setArmed(null);
+        window.clearTimeout(armTimer.current);
+      };
+      const disarmLocal = () => {
+        setArmedLocal(null);
+        window.clearTimeout(importTimer.current);
+      };
+      // Changing connection details invalidates the loaded list so a stale
+      // selected URL can never be restored with the new credentials.
+      const invalidateConnection = () => {
+        setFiles(null);
+        setDirectory('');
+        setSelected(-1);
+        disarm();
+        setRestoreMsg(null);
+      };
+
+      useEffect(() => {
+        let cancelled = false;
+        post({ action: 'info' }).then((data) => {
+          if (cancelled) return;
+          setBackupName(typeof data.backupName === 'string' ? data.backupName : '');
+          setMachineName(typeof data.machineName === 'string' ? data.machineName : '');
+          if (data.secret !== null && typeof data.secret === 'object') {
+            setUrl(typeof data.secret.url === 'string' ? data.secret.url : '');
+            setUsername(typeof data.secret.username === 'string' ? data.secret.username : '');
+          }
+          const target = data.secret !== null && typeof data.secret === 'object' && typeof data.secret.url === 'string'
+            ? data.secret.url
+            : '';
+          // Pass the remembered username explicitly: this runs before React
+          // commits setUsername, so loadList's own closure would still see ''.
+          const secretUsername = data.secret !== null && typeof data.secret === 'object' && typeof data.secret.username === 'string'
+            ? data.secret.username
+            : '';
+          if (target !== '') void loadList(target, secretUsername, '');
+        }).catch((error) => {
+          if (!cancelled) setConnMsg({ text: error.message, error: true });
+        });
+        return () => {
+          cancelled = true;
+          window.clearTimeout(armTimer.current);
+          window.clearTimeout(importTimer.current);
+        };
+      }, []);
+
+      /**
+       * List the backup directory. `overrideUsername` / `overridePassword` let
+       * callers use values not yet committed to state (e.g. the remembered
+       * username read from `info` during mount).
+       */
+      function loadList(target, overrideUsername, overridePassword) {
+        const value = target !== undefined ? target : url;
+        const user = overrideUsername !== undefined ? overrideUsername : username;
+        const pass = overridePassword !== undefined ? overridePassword : password;
+        if (value.trim() === '') return;
+        setBusy('list');
+        post({ action: 'list', url: value.trim(), username: user, password: pass })
+          .then((data) => {
+            setFiles(Array.isArray(data.files) ? data.files : []);
+            setDirectory(typeof data.directory === 'string' ? data.directory : '');
+            setSelected(-1);
+            disarm();
+            setRestoreMsg(null);
+          })
+          .catch((error) => {
+            setFiles(null);
+            setRestoreMsg({ text: error.message, error: true });
+          })
+          .finally(() => setBusy(''));
+      }
+
+      /** Run an action with immediate "working" feedback in its own group. */
+      function run(action, body, onDone, setMsg) {
+        setBusy(action);
+        setMsg({ text: t('working'), error: false });
+        post(body)
+          .then(onDone)
+          .catch((error) => setMsg({ text: error instanceof Error && error.message !== '' ? error.message : String(error), error: true }))
+          .finally(() => setBusy(''));
+      }
+
+      const saveConnection = () => run('remember', {
+        action: 'remember', url: url.trim(), username, password,
+      }, () => setConnMsg({ text: t('connectionSaved'), error: false }), setConnMsg);
+
+      const clearPassword = () => run('forget', { action: 'forget' }, () => {
+        setPassword('');
+        setConnMsg({ text: t('connectionCleared'), error: false });
+      }, setConnMsg);
+
+      const testConnection = () => run('test', {
+        action: 'test', url: url.trim(), username, password,
+      }, (data) => setConnMsg({
+        text: `${t('testOk')}: ${data.directory} (${data.count} ${t('files')})`,
+        error: false,
+      }), setConnMsg);
+
+      const saveNaming = () => run('settings', {
+        action: 'settings', backupName: backupName.trim(), machineName: machineName.trim(),
+      }, () => setNameMsg({ text: t('namingSaved'), error: false }), setNameMsg);
+
+      const uploadBackup = () => run('backup', {
+        action: 'backup', url: url.trim(), username, password, remember,
+      }, (data) => {
+        const archive = data.archive !== null && typeof data.archive === 'object' ? data.archive : {};
+        const skipped = Number(archive.skippedCount) || 0;
+        setBackupMsg({
+          text: `${t('backupDone')}: ${data.file.name} (${archive.plugins} ${t('plugins')} · ${archive.files} ${t('files')}${skipped > 0 ? ` · ${skipped} skipped` : ''})`,
+          error: skipped > 0,
+        });
+        // Deferred so this run's busy flag clears before the list load starts.
+        window.setTimeout(() => loadList(url.trim()), 0);
+      }, setBackupMsg);
+
+      const chosenFile = selected >= 0 && files !== null && selected < files.length ? files[selected] : null;
+      const chosenUrl = chosenFile !== null && typeof chosenFile.url === 'string' ? chosenFile.url : null;
+
+      function restore(scope) {
+        if (chosenUrl === null) return;
+        if (armed !== scope) {
+          setArmed(scope);
+          window.clearTimeout(armTimer.current);
+          armTimer.current = window.setTimeout(disarm, 5000);
+          return;
+        }
+        disarm();
+        run('restore', {
+          action: 'restore', url: chosenUrl, username, password, remember, scope,
+        }, (data) => {
+          const report = data.restored !== null && typeof data.restored === 'object' ? data.restored : {};
+          const parts = [`${t('restored')}: ${typeof report.files === 'number' ? report.files : 0} ${t('files')}`];
+          if (scope === 'full' && Array.isArray(report.plugins) && report.plugins.length > 0) {
+            parts.push(`${report.plugins.length} ${t('plugins')}`);
+          }
+          const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
+          if (failureCount > 0) parts.push(`${failureCount} failed`);
+          setRestoreMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });
+        }, setRestoreMsg);
+      }
+
+      /** Build the archive on the host and save it through the browser. */
+      function downloadZip() {
+        setBusy('export');
+        setLocalMsg({ text: t('working'), error: false });
+        fetch(API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'export' }),
+        })
+          .then(async (response) => {
+            if (!response.ok) {
+              const data = await response.json().catch(() => null);
+              throw new Error(data !== null && typeof data.error === 'string' && data.error !== ''
+                ? data.error
+                : `HTTP ${response.status}`);
+            }
+            const blob = await response.blob();
+            const disposition = response.headers.get('content-disposition') ?? '';
+            const skipped = Number(response.headers.get('x-dsh-backup-skipped') ?? '0') || 0;
+            const starred = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+            const plain = /filename="([^"]+)"/i.exec(disposition);
+            let name = 'backup.zip';
+            try {
+              if (starred !== null) name = decodeURIComponent(starred[1]);
+              else if (plain !== null) name = plain[1];
+            } catch { /* keep the default name */ }
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = objectUrl;
+            anchor.download = name;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+            setLocalMsg({
+              text: `${t('exportDone')}: ${name} (${formatBytes(blob.size)}${skipped > 0 ? ` · ${skipped} skipped` : ''})`,
+              error: skipped > 0,
+            });
+          })
+          .catch((error) => setLocalMsg({
+            text: error instanceof Error && error.message !== '' ? error.message : String(error),
+            error: true,
+          }))
+          .finally(() => setBusy(''));
+      }
+
+      /**
+       * Import a locally chosen ZIP. The file bytes are POSTed as the raw
+       * request body (content type `application/zip`); the host writes them
+       * back exactly like a WebDAV restore. Two-step confirm, like restore.
+       */
+      function importLocal(scope) {
+        if (importFile === null) return;
+        if (armedLocal !== scope) {
+          setArmedLocal(scope);
+          window.clearTimeout(importTimer.current);
+          importTimer.current = window.setTimeout(disarmLocal, 5000);
+          return;
+        }
+        disarmLocal();
+        setBusy('import');
+        setLocalMsg({ text: t('working'), error: false });
+        fetch(API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/zip', 'x-dwb-scope': scope },
+          body: importFile,
+        })
+          .then(async (response) => {
+            const data = await response.json().catch(() => null);
+            if (!response.ok || data === null || data.ok !== true) {
+              throw new Error(data !== null && typeof data.error === 'string' && data.error !== ''
+                ? data.error
+                : `HTTP ${response.status}`);
+            }
+            const report = data.restored !== null && typeof data.restored === 'object' ? data.restored : {};
+            const parts = [`${t('restored')}: ${typeof report.files === 'number' ? report.files : 0} ${t('files')}`];
+            if (scope === 'full' && Array.isArray(report.plugins) && report.plugins.length > 0) {
+              parts.push(`${report.plugins.length} ${t('plugins')}`);
+            }
+            const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
+            if (failureCount > 0) parts.push(`${failureCount} failed`);
+            setLocalMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });
+            setImportFile(null);
+          })
+          .catch((error) => setLocalMsg({
+            text: error instanceof Error && error.message !== '' ? error.message : String(error),
+            error: true,
+          }))
+          .finally(() => setBusy(''));
+      }
+
+      const busyNow = busy !== '';
+      const armLabel = armed === 'full' ? t('confirmFull') : t('confirmConfig');
+      const statusNode = (msg) => (msg !== null
+        ? h('p', { className: 'dwb-msg', 'data-error': msg.error ? '' : undefined }, msg.text)
+        : null);
+
+      return h('div', { className: 'dwb-section' },
+      h('style', null, STYLE),
+      h('div', null,
+        h('h2', { className: 'dwb-group-title' }, t('title')),
+        h('p', { className: 'dwb-group-hint' }, t('subtitle')),
+      ),
+      h('section', { className: 'dwb-group' },
+        h('h3', { className: 'dwb-group-title' }, t('connection')),
+        Field({ label: t('urlLabel'), children: h('input', {
+          type: 'url', value: url, placeholder: 'http://192.168.1.10:5005/dav/',
+          onChange: (event) => { setUrl(event.target.value); invalidateConnection(); }, disabled: busyNow,
+        }) }),
+        h('p', { className: 'dwb-group-hint' }, t('urlHint')),
+        Field({ label: t('usernameLabel'), children: h('input', {
+          type: 'text', value: username, autoComplete: 'username',
+          onChange: (event) => { setUsername(event.target.value); invalidateConnection(); }, disabled: busyNow,
+        }) }),
+        Field({ label: t('passwordLabel'), children: h('input', {
+          type: 'password', value: password, autoComplete: 'current-password',
+          onChange: (event) => { setPassword(event.target.value); invalidateConnection(); }, disabled: busyNow,
+        }) }),
+        h('label', { className: 'dwb-check' },
+          h('input', { type: 'checkbox', checked: remember, onChange: (event) => setRemember(event.target.checked) }),
+          t('rememberLabel')),
+        h('div', { className: 'dwb-row' },
+          h('button', { type: 'button', className: 'dwb-btn', onClick: saveConnection, disabled: busyNow || url.trim() === '' || username === '' || password === '' }, t('saveConnection')),
+          h('button', { type: 'button', className: 'dwb-btn', onClick: testConnection, disabled: busyNow || url.trim() === '' }, t('testConnection')),
+          h('button', { type: 'button', className: 'dwb-btn', onClick: clearPassword, disabled: busyNow }, t('clearPassword')),
+        ),
+        statusNode(connMsg),
+      ),
+      h('section', { className: 'dwb-group' },
+        h('h3', { className: 'dwb-group-title' }, t('naming')),
+        h('p', { className: 'dwb-group-hint' }, t('namingHint')),
+        h('div', { className: 'dwb-row' },
+          Field({ label: t('backupNameLabel'), children: h('input', {
+            type: 'text', value: backupName, onChange: (event) => setBackupName(event.target.value), disabled: busyNow,
+          }) }),
+          Field({ label: t('machineNameLabel'), children: h('input', {
+            type: 'text', value: machineName, onChange: (event) => setMachineName(event.target.value), disabled: busyNow,
+          }) }),
+        ),
+        h('div', { className: 'dwb-row' },
+          h('button', { type: 'button', className: 'dwb-btn', onClick: saveNaming, disabled: busyNow }, t('saveNaming')),
+        ),
+        statusNode(nameMsg),
+      ),
+      h('section', { className: 'dwb-group' },
+        h('h3', { className: 'dwb-group-title' }, t('backup')),
+        h('div', { className: 'dwb-row' },
+          h('button', {
+            type: 'button', className: 'dwb-btn', 'data-primary': busyNow ? undefined : '',
+            onClick: uploadBackup, disabled: busyNow || url.trim() === '',
+          }, busy === 'backup' ? t('working') : t('uploadBackup')),
+        ),
+        statusNode(backupMsg),
+      ),
+      h('section', { className: 'dwb-group' },
+        h('h3', { className: 'dwb-group-title' }, t('restore')),
+        h('div', { className: 'dwb-row' },
+          h('button', { type: 'button', className: 'dwb-btn', onClick: () => loadList(), disabled: busyNow || url.trim() === '' }, busy === 'list' ? t('loading') : t('refreshList')),
+        ),
+        files === null
+          ? (busy === 'list' ? h('p', { className: 'dwb-msg' }, t('loading')) : null)
+          : files.length === 0
+            ? h('p', { className: 'dwb-msg' }, t('listEmpty'))
+            : h('ul', { className: 'dwb-list' },
+              files.map((file, index) => h('li', { key: `${file.name}-${index}` },
+                h('button', {
+                  type: 'button', className: 'dwb-item',
+                  'aria-selected': index === selected ? 'true' : 'false',
+                  onClick: () => { setSelected(index); disarm(); },
+                },
+                h('span', { className: 'dwb-item-name' }, file.name),
+                h('span', { className: 'dwb-item-meta' },
+                  [formatBytes(file.size), formatWhen(file.lastModified)].filter(part => part !== '').join(' · '),
+                )))),
+        ),
+        chosenUrl !== null
+          ? h('div', { className: 'dwb-row' },
+            h('button', {
+              type: 'button',
+              className: 'dwb-btn',
+              'data-danger': armed === 'full' ? '' : undefined,
+              onClick: () => restore('full'),
+              disabled: busyNow,
+              title: t('restoreFullHint'),
+            }, armed === 'full' ? armLabel : t('restoreFull')),
+            h('button', {
+              type: 'button',
+              className: 'dwb-btn',
+              'data-danger': armed === 'config' ? '' : undefined,
+              onClick: () => restore('config'),
+              disabled: busyNow,
+              title: t('restoreConfigHint'),
+            }, armed === 'config' ? armLabel : t('restoreConfig')),
+            armed !== null
+              ? h('button', { type: 'button', className: 'dwb-btn', onClick: disarm }, t('cancel'))
+              : null,
+          )
+          : null,
+        statusNode(restoreMsg),
+      ),
+      h('section', { className: 'dwb-group' },
+        h('h3', { className: 'dwb-group-title' }, t('local')),
+        h('p', { className: 'dwb-group-hint' }, t('localHint')),
+        h('div', { className: 'dwb-row' },
+          h('button', { type: 'button', className: 'dwb-btn', onClick: downloadZip, disabled: busyNow },
+            busy === 'export' ? t('working') : t('exportZip')),
+        ),
+        Field({ label: t('chooseZip'), children: h('input', {
+          type: 'file', accept: '.zip', disabled: busyNow,
+          onChange: (event) => {
+            setImportFile(event.target.files !== null && event.target.files.length > 0 ? event.target.files[0] : null);
+            event.target.value = ''; // allow re-selecting the same file after a successful import
+            disarmLocal();
+            setLocalMsg(null);
+          },
+        }) }),
+        importFile !== null
+          ? h('div', null,
+            h('p', { className: 'dwb-msg' }, importFile.name),
+            h('div', { className: 'dwb-row' },
+              h('button', {
+                type: 'button',
+                className: 'dwb-btn',
+                'data-danger': armedLocal === 'full' ? '' : undefined,
+                onClick: () => importLocal('full'),
+                disabled: busyNow,
+                title: t('restoreFullHint'),
+              }, armedLocal === 'full' ? t('confirmFull') : t('restoreFull')),
+              h('button', {
+                type: 'button',
+                className: 'dwb-btn',
+                'data-danger': armedLocal === 'config' ? '' : undefined,
+                onClick: () => importLocal('config'),
+                disabled: busyNow,
+                title: t('restoreConfigHint'),
+              }, armedLocal === 'config' ? t('confirmConfig') : t('restoreConfig')),
+              armedLocal !== null
+                ? h('button', { type: 'button', className: 'dwb-btn', onClick: disarmLocal }, t('cancel'))
+                : null,
+            ))
+          : null,
+        statusNode(localMsg),
+      ),
+      );
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, DICT), 'dsh-backup: dictionaries');
+        const t = ctx.locale.bind(NS);
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register(
+          { name: 'settings.section.icon', id: 'dsh-backup' },
+          (owner = {}) => h(Icon, { size: owner.size ?? 16 }),
+        ));
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'dsh-backup',
+          order: 45,
+          label: () => t('nav'),
+          locale: NS,
+          inject: () => ({ t }),
+        }, () => h(WebdavBackupSection, { t })));
+      },
+    };
+  },
+});

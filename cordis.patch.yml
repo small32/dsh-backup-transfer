@@ -1,0 +1,15 @@
+# Inserts the standalone WebDAV backup plugin into the profile. It has no
+# dependency on dshmarket: its own WebDAV client (http:// and https://), its
+# own ZIP archive, and its own Settings panel entry.
+#
+# To tighten the address policy or rename backups, add options to this row's
+# config, for example:
+#   config:
+#     backupName: DSH
+#     machineName: 14Air
+#     allowPrivateNetwork: false
+#     allowedHosts: ['dav.example.com', 'nas.lan']
+- insert:
+    - id: dsh-backup
+      name: 'dsh-backup-transfer'
+      config: {}
