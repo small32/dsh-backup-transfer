@@ -5,12 +5,12 @@
 // real profile or the installed dshmarket (the plugin has no dshmarket
 // dependency at all).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readZip } from '../lib/zip.js';
+import { createZip, readZip } from '../lib/zip.js';
 
 const pluginDir = fileURLToPath(new URL('..', import.meta.url));
 const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-transfer-integration-'));
@@ -131,6 +131,13 @@ try {
   assert.ok(listedBody.files.some(file => file.name === uploadBody.file.name));
   assert.ok(listedBody.files.every(file => file.name.endsWith('.zip')));
 
+  const pluginsListed = await post(plugin.ROUTE_PATH, { action: 'plugins', url: uploadBody.file.url, username: 'alice', password: 's3cret' });
+  const pluginsBody = await pluginsListed.json();
+  console.log('POST plugins ->', pluginsListed.status, JSON.stringify(pluginsBody.plugins));
+  assert.equal(pluginsListed.status, 200);
+  assert.deepEqual(pluginsBody.plugins.map((plugin) => plugin.name), ['demo']);
+  assert.ok(pluginsBody.plugins[0].files >= 1 && pluginsBody.plugins[0].bytes > 0);
+
   const tested = await post(plugin.ROUTE_PATH, { action: 'test', url, username: 'alice', password: 's3cret' });
   const testedBody = await tested.json();
   console.log('POST test ->', tested.status, testedBody.ok, testedBody.count);
@@ -159,6 +166,14 @@ try {
   assert.ok(readFileSync(secretFile, 'utf8').includes('alice'));
   const backupNoPassword = await post(plugin.ROUTE_PATH, { action: 'backup', url, username: 'alice', password: '', remember: false });
   assert.equal(backupNoPassword.status, 200, 'remembered password is reused');
+  // A backup is addressed by its file URL on restore / plugin listing; the
+  // password remembered for the directory must still apply.
+  const pluginsRemembered = await post(plugin.ROUTE_PATH, { action: 'plugins', url: uploadBody.file.url, username: 'alice', password: '' });
+  console.log('POST plugins (remembered password, file URL) ->', pluginsRemembered.status);
+  assert.equal(pluginsRemembered.status, 200, 'plugins action uses the remembered directory password for a file URL');
+  const restoreRemembered = await post(plugin.ROUTE_PATH, { action: 'restore', url: uploadBody.file.url, username: 'alice', password: '', remember: false, scope: 'config' });
+  console.log('POST restore (remembered password, file URL) ->', restoreRemembered.status);
+  assert.equal(restoreRemembered.status, 200, 'restore uses the remembered directory password for a file URL');
   const forget = await post(plugin.ROUTE_PATH, { action: 'forget' });
   assert.equal(forget.status, 200);
 
@@ -210,6 +225,34 @@ try {
   });
   console.log('POST large import probe ->', big.status);
   assert.equal(big.status, 400, 'the 30 MB body reached the handler and was rejected as non-zip');
+
+  // Read-only preview of an archive's plugins (the local import picker).
+  const previewed = await fetch(`${origin}${plugin.ROUTE_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/zip', 'x-dwb-preview': '1', origin }, body: exportedBytes,
+  });
+  const previewedBody = await previewed.json();
+  console.log('POST import preview ->', previewed.status, JSON.stringify(previewedBody.plugins));
+  assert.equal(previewed.status, 200);
+  assert.deepEqual(previewedBody.plugins.map((plugin) => plugin.name), ['demo']);
+
+  // Selective write-back: a two-plugin archive restored with only `alpha`.
+  const twoPluginZip = createZip([
+    { name: 'backup-info.json', data: Buffer.from(JSON.stringify({ format: 'dsh-webdav-archive', version: 1 })) },
+    { name: 'profile/settings.txt', data: Buffer.from('two-plugin\n') },
+    { name: 'plugins/alpha/index.js', data: Buffer.from('alpha') },
+    { name: 'plugins/beta/index.js', data: Buffer.from('beta') },
+  ]);
+  writeFileSync(join(tmpProfile, 'settings.txt'), 'changed-locally\n');
+  const selectedImport = await fetch(`${origin}${plugin.ROUTE_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/zip', 'x-dwb-scope': 'full', 'x-dwb-plugins': 'alpha', origin }, body: twoPluginZip,
+  });
+  const selectedBody = await selectedImport.json();
+  console.log('POST import selected ->', selectedImport.status, JSON.stringify(selectedBody.restored));
+  assert.equal(selectedImport.status, 200);
+  assert.deepEqual(selectedBody.restored.plugins, ['alpha']);
+  assert.equal(readFileSync(join(tmpProfile, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
+  assert.equal(existsSync(join(tmpProfile, 'node_modules', 'beta', 'index.js')), false, 'unselected plugin is not written');
+  assert.equal(readFileSync(join(tmpProfile, 'settings.txt'), 'utf8'), 'two-plugin\n');
 
   console.log('INTEGRATION OK');
 } finally {

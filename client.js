@@ -65,6 +65,12 @@ window.__ModuleLoader__.load({
         working: '正在处理…',
         files: '个文件',
         plugins: '个插件',
+        pluginSelectHint: '勾选要写回的插件（仅「完整写回」生效）；profile 配置总会写回。',
+        noPlugins: '这个压缩包里没有第三方插件。',
+        selectAll: '全选',
+        selectNone: '全不选',
+        skippedPlugins: '个插件被跳过（符号链接，保留原样）',
+        symlinkedMarker: '符号链接，保留原样',
       },
       en: {
         nav: 'Plugin Backup & Migration',
@@ -112,6 +118,12 @@ window.__ModuleLoader__.load({
         working: 'Working…',
         files: 'files',
         plugins: 'plugins',
+        pluginSelectHint: 'Choose which plugins to write back (applies to "write back fully" only); the profile configuration is always written back.',
+        noPlugins: 'This archive contains no third-party plugins.',
+        selectAll: 'Select all',
+        selectNone: 'Clear',
+        skippedPlugins: 'plugins skipped (symlinked, kept as-is)',
+        symlinkedMarker: 'symlinked, kept as-is',
       },
       ja: {
         nav: 'プラグインのバックアップと移行',
@@ -159,6 +171,12 @@ window.__ModuleLoader__.load({
         working: '処理中…',
         files: 'ファイル',
         plugins: 'プラグイン',
+        pluginSelectHint: '書き戻すプラグインを選択（「完全に書き戻す」のみ有効）；profile 設定は常に書き戻されます。',
+        noPlugins: 'このアーカイブにはサードパーティプラグインがありません。',
+        selectAll: 'すべて選択',
+        selectNone: 'すべて解除',
+        skippedPlugins: 'プラグインをスキップ（シンボリックリンクを維持）',
+        symlinkedMarker: 'シンボリックリンク（維持）',
       },
     };
 
@@ -172,6 +190,8 @@ window.__ModuleLoader__.load({
 .dwb-field input[type="text"],.dwb-field input[type="url"],.dwb-field input[type="password"]{height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.4));border-radius:8px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2,#fff));color:var(--dsw-alias-label-primary,#1f2328);font:inherit;font-size:13px}
 .dwb-field input[type="file"]{font:inherit;font-size:13px;color:var(--dsw-alias-label-primary,#1f2328)}
 .dwb-check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dsw-alias-label-primary,#1f2328);margin:10px 0}
+.dwb-plugin-list{display:flex;flex-direction:column;gap:2px;max-height:230px;overflow:auto;padding:2px 0;margin:6px 0}
+.dwb-plugin-list .dwb-check{margin:4px 0}
 .dwb-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .dwb-btn{font:inherit;font-size:13px;height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.4));background:transparent;color:var(--dsw-alias-label-primary,inherit);cursor:pointer;white-space:nowrap}
 .dwb-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.12))}
@@ -267,6 +287,13 @@ window.__ModuleLoader__.load({
       const [localMsg, setLocalMsg] = useState(null);
       const [armedLocal, setArmedLocal] = useState(null); // 'full' | 'config' | null
       const importTimer = useRef(0);
+      // Plugin picker for restore/import: the chosen archive's plugin list plus
+      // the user's checkbox selection. `key` marks which backup/file the list
+      // belongs to, so re-selecting the same one does not refetch it.
+      const [webdavPicker, setWebdavPicker] = useState(null); // { key, list, checked:Set } | null
+      const webdavKey = useRef('');
+      const [localPicker, setLocalPicker] = useState(null);
+      const localKey = useRef('');
 
       const disarm = () => {
         setArmed(null);
@@ -387,6 +414,120 @@ window.__ModuleLoader__.load({
       const chosenFile = selected >= 0 && files !== null && selected < files.length ? files[selected] : null;
       const chosenUrl = chosenFile !== null && typeof chosenFile.url === 'string' ? chosenFile.url : null;
 
+      // Fetch the chosen WebDAV backup's plugin list when a different file is
+      // selected, so the user can tick which plugins to write back. Cached by
+      // URL, so re-selecting the same backup does not download it again.
+      useEffect(() => {
+        if (chosenUrl === null) {
+          setWebdavPicker(null);
+          webdavKey.current = '';
+          return;
+        }
+        if (webdavKey.current === chosenUrl) return;
+        webdavKey.current = chosenUrl;
+        let cancelled = false;
+        setWebdavPicker({ key: chosenUrl, list: null, checked: null });
+        post({ action: 'plugins', url: chosenUrl, username, password })
+          .then((data) => {
+            if (cancelled) return;
+            const list = Array.isArray(data.plugins) ? data.plugins : [];
+            setWebdavPicker({ key: chosenUrl, list, checked: new Set(list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name)) });
+          })
+          .catch((error) => {
+            if (cancelled) return;
+            webdavKey.current = '';
+            setWebdavPicker(null);
+            setRestoreMsg({ text: error instanceof Error ? error.message : String(error), error: true });
+          });
+        return () => { cancelled = true; };
+      }, [chosenUrl]);
+
+      // Same for a locally chosen file: POST it once as a read-only preview to
+      // list its plugins; the real import re-sends the bytes with the ticks.
+      useEffect(() => {
+        if (importFile === null) {
+          setLocalPicker(null);
+          localKey.current = '';
+          return;
+        }
+        const key = `${importFile.name}:${importFile.size}:${importFile.lastModified}`;
+        if (localKey.current === key) return;
+        localKey.current = key;
+        let cancelled = false;
+        setLocalPicker({ key, list: null, checked: null });
+        fetch(API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/zip', 'x-dwb-preview': '1' },
+          body: importFile,
+        })
+          .then(async (response) => {
+            const data = await response.json().catch(() => null);
+            if (!response.ok || data === null || data.ok !== true) {
+              throw new Error(data !== null && typeof data.error === 'string' && data.error !== '' ? data.error : `HTTP ${response.status}`);
+            }
+            if (cancelled) return;
+            const list = Array.isArray(data.plugins) ? data.plugins : [];
+            setLocalPicker({ key, list, checked: new Set(list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name)) });
+          })
+          .catch((error) => {
+            if (cancelled) return;
+            localKey.current = '';
+            setLocalPicker(null);
+            setLocalMsg({ text: error instanceof Error ? error.message : String(error), error: true });
+          });
+        return () => { cancelled = true; };
+      }, [importFile]);
+
+      const toggleWebdavPlugin = (name, checked) => setWebdavPicker((prev) => {
+        if (prev === null || prev.checked === null) return prev;
+        const next = new Set(prev.checked);
+        if (checked) next.add(name); else next.delete(name);
+        return { ...prev, checked: next };
+      });
+      const setAllWebdavPlugins = (value) => setWebdavPicker((prev) => {
+        if (prev === null || prev.list === null) return prev;
+        const writable = prev.list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name);
+        return { ...prev, checked: value ? new Set(writable) : new Set() };
+      });
+      const toggleLocalPlugin = (name, checked) => setLocalPicker((prev) => {
+        if (prev === null || prev.checked === null) return prev;
+        const next = new Set(prev.checked);
+        if (checked) next.add(name); else next.delete(name);
+        return { ...prev, checked: next };
+      });
+      const setAllLocalPlugins = (value) => setLocalPicker((prev) => {
+        if (prev === null || prev.list === null) return prev;
+        const writable = prev.list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name);
+        return { ...prev, checked: value ? new Set(writable) : new Set() };
+      });
+
+      /** The plugin checkbox list rendered under a restore/import button group. */
+      const pickerNode = (picker, onToggle, onAll) => {
+        if (picker === null) return null;
+        if (picker.list === null) return h('p', { className: 'dwb-msg' }, t('loading'));
+        if (picker.list.length === 0) return h('p', { className: 'dwb-msg' }, t('noPlugins'));
+        return h('div', null,
+          h('p', { className: 'dwb-group-hint' }, t('pluginSelectHint')),
+          h('div', { className: 'dwb-plugin-list' },
+            picker.list.map((plugin) => h('label', { className: 'dwb-check', key: plugin.name },
+              h('input', {
+                type: 'checkbox',
+                checked: plugin.symlinked ? false : picker.checked.has(plugin.name),
+                disabled: plugin.symlinked ? true : undefined,
+                onChange: plugin.symlinked ? undefined : (event) => onToggle(plugin.name, event.target.checked),
+              }),
+              h('span', null, plugin.symlinked
+                ? `${plugin.name} · ${t('symlinkedMarker')}`
+                : `${plugin.name} · ${plugin.files} ${t('files')} · ${formatBytes(plugin.bytes)}`),
+            )),
+          ),
+          h('div', { className: 'dwb-row' },
+            h('button', { type: 'button', className: 'dwb-btn', onClick: () => onAll(true) }, t('selectAll')),
+            h('button', { type: 'button', className: 'dwb-btn', onClick: () => onAll(false) }, t('selectNone')),
+          ),
+        );
+      };
+
       function restore(scope) {
         if (chosenUrl === null) return;
         if (armed !== scope) {
@@ -398,12 +539,17 @@ window.__ModuleLoader__.load({
         disarm();
         run('restore', {
           action: 'restore', url: chosenUrl, username, password, remember, scope,
+          plugins: scope === 'full' && webdavPicker !== null && webdavPicker.checked !== null
+            ? [...webdavPicker.checked]
+            : undefined,
         }, (data) => {
           const report = data.restored !== null && typeof data.restored === 'object' ? data.restored : {};
           const parts = [`${t('restored')}: ${typeof report.files === 'number' ? report.files : 0} ${t('files')}`];
           if (scope === 'full' && Array.isArray(report.plugins) && report.plugins.length > 0) {
             parts.push(`${report.plugins.length} ${t('plugins')}`);
           }
+          const skippedCount = Array.isArray(report.skippedPlugins) ? report.skippedPlugins.length : 0;
+          if (skippedCount > 0) parts.push(`${skippedCount} ${t('skippedPlugins')}`);
           const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
           if (failureCount > 0) parts.push(`${failureCount} failed`);
           setRestoreMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });
@@ -474,7 +620,13 @@ window.__ModuleLoader__.load({
         setLocalMsg({ text: t('working'), error: false });
         fetch(API, {
           method: 'POST',
-          headers: { 'content-type': 'application/zip', 'x-dwb-scope': scope },
+          headers: {
+            'content-type': 'application/zip',
+            'x-dwb-scope': scope,
+            ...(scope === 'full' && localPicker !== null && localPicker.checked !== null
+              ? { 'x-dwb-plugins': [...localPicker.checked].join(',') }
+              : {}),
+          },
           body: importFile,
         })
           .then(async (response) => {
@@ -489,6 +641,8 @@ window.__ModuleLoader__.load({
             if (scope === 'full' && Array.isArray(report.plugins) && report.plugins.length > 0) {
               parts.push(`${report.plugins.length} ${t('plugins')}`);
             }
+            const skippedCount = Array.isArray(report.skippedPlugins) ? report.skippedPlugins.length : 0;
+            if (skippedCount > 0) parts.push(`${skippedCount} ${t('skippedPlugins')}`);
             const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
             if (failureCount > 0) parts.push(`${failureCount} failed`);
             setLocalMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });
@@ -585,6 +739,7 @@ window.__ModuleLoader__.load({
                   [formatBytes(file.size), formatWhen(file.lastModified)].filter(part => part !== '').join(' · '),
                 )))),
         ),
+        pickerNode(webdavPicker, toggleWebdavPlugin, setAllWebdavPlugins),
         chosenUrl !== null
           ? h('div', { className: 'dwb-row' },
             h('button', {
@@ -629,6 +784,7 @@ window.__ModuleLoader__.load({
         importFile !== null
           ? h('div', null,
             h('p', { className: 'dwb-msg' }, importFile.name),
+            pickerNode(localPicker, toggleLocalPlugin, setAllLocalPlugins),
             h('div', { className: 'dwb-row' },
               h('button', {
                 type: 'button',

@@ -3,7 +3,7 @@
 // DSH_HOME points at a temp dir so the remembered-password file is never real.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,11 +11,11 @@ import { after, before, describe, test } from 'node:test';
 import {
   WebdavUrlError, bareHostname, buildBackupFile, classifyAddress, classifyIpv4, classifyIpv6,
   createPolicy, defaultMachineName, directoryUrlOf, formatBackupTimestamp, hostnameMatches,
-  normalizeSettings, sameDirectory,
+  normalizeSettings, containingDirectoryUrlOf, sameDirectory,
 } from '../lib/policy.js';
 import { createProfileBackup, webdavParentCollections } from '../lib/backup.js';
 import { createHttpWebdavClient, parseBackupList } from '../lib/client.js';
-import { collectArchive, extractForRestore, extractManifest } from '../lib/archive.js';
+import { collectArchive, extractForRestore, extractManifest, listArchivePlugins } from '../lib/archive.js';
 import { assertSafeEntryName, createZip, crc32, isZipBuffer, readZip } from '../lib/zip.js';
 import * as secretStore from '../lib/secret.js';
 import { createWebdavHandler } from '../lib/routes.js';
@@ -217,6 +217,17 @@ describe('policy', () => {
     assert.equal(directoryUrlOf('not a url'), null);
     assert.equal(sameDirectory('http://nas.example/dav/dsh', 'http://nas.example/dav/dsh/'), true);
     assert.equal(sameDirectory('http://nas.example/dav/dsh', 'http://nas.example/other/'), false);
+    // A backup file URL belongs to the directory that contains it; a plain
+    // directory URL is never mistaken for a file.
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/dsh'), null);
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/dsh/'), null);
+    assert.equal(containingDirectoryUrlOf('http://nas.example/dav/dsh/DSH_14Air_20261217120000.zip'), 'http://nas.example/dav/dsh/');
+    assert.equal(containingDirectoryUrlOf('https://dav.example.com/share/DSH/DSH_Box_20261217120000.zip?token=secret'), 'https://dav.example.com/share/DSH/?token=secret');
+    assert.equal(containingDirectoryUrlOf('http://nas.example/backup.zip'), 'http://nas.example/');
+    assert.equal(containingDirectoryUrlOf('ftp://nas.example/dav/dsh/x.zip'), null);
+    assert.equal(containingDirectoryUrlOf('not a url'), null);
+    assert.equal(sameDirectory('http://nas.example/dav/dsh', containingDirectoryUrlOf('http://nas.example/dav/dsh/DSH_14Air_20261217120000.zip')), true);
+    assert.equal(sameDirectory('http://nas.example/dav/dsh', containingDirectoryUrlOf('http://nas.example/other/DSH_14Air_20261217120000.zip')), false);
   });
 
   test('query strings are preserved in backup folder and file URLs', () => {
@@ -399,6 +410,83 @@ describe('backup archive (collect + restore)', () => {
     assert.deepEqual(configOnly.plugins, []);
     assert.equal(readFileSync(join(configDir, 'settings.txt'), 'utf8'), 'hello\nworld\n');
     assert.equal(existsSync(join(configDir, 'node_modules', 'demo-plugin', 'index.js')), false);
+  });
+
+  test('lists the plugin packages inside an archive', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'list-plugins-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'listp', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0' } }));
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes } = collectArchive({ profile: { name: 'listp', dir }, settings: normalizeSettings({}) });
+    const plugins = listArchivePlugins(bytes);
+    assert.deepEqual(plugins.map((plugin) => plugin.name), ['alpha', 'beta']);
+    assert.ok(plugins.every((plugin) => plugin.files >= 1 && plugin.bytes > 0));
+  });
+
+  test('a symlinked plugin directory is skipped and its link kept', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'symskip-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0' } }));
+    writeFileSync(join(dir, 'settings.txt'), 'hello\n');
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes } = collectArchive({ profile: { name: 'symskip', dir }, settings: normalizeSettings({}) });
+    const target = mkdtempSync(join(tmpRoot, 'symskip-restore-'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const outside = mkdtempSync(join(tmpRoot, 'symskip-outside-'));
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(outside, alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    if (!lstatSync(alphaLink).isSymbolicLink()) {
+      t.skip('this platform does not report the link as a symlink');
+      return;
+    }
+    const report = extractForRestore(bytes, target, { scope: 'full', plugins: ['alpha', 'beta'] });
+    assert.ok(report.skippedPlugins.includes('alpha'), 'alpha reported as skipped');
+    assert.ok(!report.plugins.includes('alpha'), 'alpha not written back');
+    assert.ok(report.plugins.includes('beta'), 'beta written back');
+    assert.equal(readFileSync(join(target, 'node_modules', 'beta', 'index.js'), 'utf8'), 'beta');
+    assert.equal(readFileSync(join(target, 'settings.txt'), 'utf8'), 'hello\n', 'configuration written');
+    assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'the symlink itself is kept');
+    assert.equal(existsSync(join(outside, 'index.js')), false, 'nothing written through the link');
+  });
+
+  test('full write-back restores only the selected plugins', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'select-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'select', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0' } }));
+    writeFileSync(join(dir, 'settings.txt'), 'hello\n');
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes } = collectArchive({ profile: { name: 'select', dir }, settings: normalizeSettings({}) });
+    const target = mkdtempSync(join(tmpRoot, 'select-restore-'));
+    const report = extractForRestore(bytes, target, { scope: 'full', plugins: ['alpha'] });
+    assert.deepEqual(report.plugins, ['alpha']);
+    assert.equal(readFileSync(join(target, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
+    assert.equal(existsSync(join(target, 'node_modules', 'beta', 'index.js')), false, 'unselected plugin is not written');
+    assert.equal(readFileSync(join(target, 'settings.txt'), 'utf8'), 'hello\n', 'configuration is still written');
+  });
+
+  test('an empty plugin selection writes configuration only', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'empty-select-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'emptysel', private: true, dependencies: { alpha: '1.0.0' } }));
+    writeFileSync(join(dir, 'settings.txt'), 'hello\n');
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'index.js'), 'alpha');
+    const { bytes } = collectArchive({ profile: { name: 'emptysel', dir }, settings: normalizeSettings({}) });
+    const target = mkdtempSync(join(tmpRoot, 'empty-select-restore-'));
+    const report = extractForRestore(bytes, target, { scope: 'full', plugins: [] });
+    assert.deepEqual(report.plugins, []);
+    assert.equal(existsSync(join(target, 'node_modules', 'alpha', 'index.js')), false);
+    assert.equal(readFileSync(join(target, 'settings.txt'), 'utf8'), 'hello\n');
   });
 
   test('restore refuses non-archives and unsafe profiles', () => {
@@ -872,6 +960,33 @@ describe('POST /dsh-backup-transfer/api handler', () => {
     assert.equal(listed.status, 200);
     const listedBody = await listed.json();
     assert.ok(listedBody.files.some(file => file.name === uploadBody.file.name));
+
+    // Restore / plugin listing address a backup by its file URL; the password
+    // remembered for the directory must still be used when the box is empty.
+    const pluginsWithRemembered = await post({ action: 'plugins', url: uploadBody.file.url, username: 'alice', password: '' });
+    assert.equal(pluginsWithRemembered.status, 200, 'plugins action uses the remembered directory password for a file URL');
+    const pluginsBody = await pluginsWithRemembered.json();
+    assert.ok(pluginsBody.plugins.some(plugin => plugin.name === 'demo-plugin'));
+
+    const restoredWithRemembered = await post({ action: 'restore', url: uploadBody.file.url, username: 'alice', password: '', remember: false, scope: 'config' });
+    assert.equal(restoredWithRemembered.status, 200, 'restore uses the remembered directory password for a file URL');
+
+    // Restoring with "remember" stores the directory URL, never the file URL.
+    const restoredRemembering = await post({ action: 'restore', url: uploadBody.file.url, username: 'alice', password: 's3cret', remember: true, scope: 'config' });
+    assert.equal(restoredRemembering.status, 200);
+    const storedAfterRestore = JSON.parse(readFileSync(secretFile, 'utf8'));
+    assert.equal(storedAfterRestore.url, url, 'remembered URL is the backup directory, not the file');
+    const listedAgain = await post({ action: 'list', url, username: 'alice', password: '' });
+    assert.equal(listedAgain.status, 200, 'the remembered directory password still works after a restore');
+
+    // A secret stored as a file URL by an older version is still understood
+    // as the directory that contains that file.
+    secretStore.writeWebdavSecret({ url: uploadBody.file.url, username: 'alice', password: 's3cret' });
+    const listedFromLegacy = await post({ action: 'list', url, username: 'alice', password: '' });
+    assert.equal(listedFromLegacy.status, 200, 'a secret stored as a file URL is treated as its directory');
+    const restoredFromLegacy = await post({ action: 'restore', url: uploadBody.file.url, username: 'alice', password: '', remember: false, scope: 'config' });
+    assert.equal(restoredFromLegacy.status, 200);
+
     const forget = await post({ action: 'forget' });
     assert.equal(forget.status, 200);
     assert.equal(existsSync(secretFile), false);
