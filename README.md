@@ -1,4 +1,4 @@
-# dsh-backup（插件备份和迁移）
+# dsh-backup-transfer（插件备份和迁移）
 
 DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 profile 配置与**全部第三方插件**打包成带时间戳的 ZIP 压缩包，备份到任意 `http://` 或 `https://` WebDAV 服务器（局域网 NAS、路由器、自建服务器均可），并可从服务器任选一个备份**完整写回**本机或**仅写回配置**。
 
@@ -42,11 +42,11 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
 ## 配置
 
-所有配置项都有默认值。`backupName` / `machineName` 现在可以直接在设置页里改（写入 `cordis.patch.yml` 并自动重载）；其余策略项编辑当前 profile 的 `cordis.patch.yml` 中 `id: dsh-backup` 那一行的 `config`，然后重启或在插件页把本插件关闭再启用：
+所有配置项都有默认值。`backupName` / `machineName` 现在可以直接在设置页里改（写入 `cordis.patch.yml` 并自动重载）；其余策略项编辑当前 profile 的 `cordis.patch.yml` 中 `id: dsh-backup-transfer` 那一行的 `config`，然后重启或在插件页把本插件关闭再启用：
 
 ```yaml
-- id: dsh-backup
-  name: 'dsh-backup'
+- id: dsh-backup-transfer
+  name: 'dsh-backup-transfer'
   config:
     backupName: DSH
     machineName: 14Air
@@ -69,7 +69,7 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 | `allowedHosts` | `[]` | 非空时只允许列表中的主机名/IP；支持 `*.example.com` 通配。对起始地址与每次重定向生效。 |
 | `timeoutMs` | `30000` | 单次请求超时（毫秒，1000–600000）。 |
 
-配置写错会让插件激活失败并在 DSH 日志留下 `dsh-backup: config.…` 警告；改正后重载即可。
+配置写错会让插件激活失败并在 DSH 日志留下 `dsh-backup-transfer: config.…` 警告；改正后重载即可。
 
 ## 安全说明
 
@@ -85,7 +85,7 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
 ## 兼容性
 
-- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 上验证通过；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
+- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 与 `0.3.0-rc.4` 上验证通过（42 项单元测试 + 真实 Cordis/WebServer 集成测试）；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
 - **不依赖 dshmarket**：不再改写 dshmarket 路由、不读取 dshmarket 的备份/密码模块、不拦截 dshmarket 界面。
 - 客户端依赖设置面板的 `settings.section` / `settings.section.icon` 插槽与 `dsh-client-locale` 语言服务（DSH 0.3.0 自带）。
 - 备份压缩包格式 `dsh-webdav-archive` v1，与旧插件 `dshmarket-http-webdav` 生成的 `.zip` 相同——**旧的 ZIP 备份仍可用本插件完整写回或仅写回配置**；`backup-info.json` 版本号大于 1 的未来格式会被拒绝；旧版单文件 `.json` 备份本插件不恢复（只认 `.zip`）。
@@ -112,7 +112,7 @@ plugin_manager install_bundle target=<仓库本地目录>
 ## 测试
 
 ```powershell
-cd D:\Documents\deepseek-harness\default-workspace\dsh-backup
+cd D:\Documents\deepseek-harness\default-workspace\dsh-backup-transfer
 node --test test/webdav.test.mjs
 ```
 
@@ -145,6 +145,6 @@ Remove-Item Env:\DSHM_WEBDAV_CLIENT
 - `lib/zip.js`：无依赖 ZIP 写入/读取（CRC 校验、条目名安全）。
 - `lib/archive.js`：压缩包收集与写回解包（完整/仅配置）。
 - `lib/secret.js`：本插件自己的记住密码存储。
-- `lib/routes.js`：`POST /dsh-backup/api` 处理器（info/remember/forget/settings/test/backup/list/restore）。
+- `lib/routes.js`：`POST /dsh-backup-transfer/api` 处理器（info/remember/forget/settings/test/backup/list/restore）。
 - `locale/zh.json`、`locale/en.json`、`locale/ja.json`：插件详情页元数据。
 - `test/webdav.test.mjs`、`test/integration-webserver.mjs`、`test/client-render.mjs`：自动化测试。

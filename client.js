@@ -1,22 +1,22 @@
 /**
- * Client half of dsh-backup.
+ * Client half of dsh-backup-transfer.
  *
  * Registers the「插件备份和迁移」entry in the Settings panel (the
  * `settings.section` slot, the same mechanism dshmarket uses for its own
  * settings entry) and renders a React panel that drives the host route
- * POST /dsh-backup/api: connection fields, remembered password,
+ * POST /dsh-backup-transfer/api: connection fields, remembered password,
  * backup naming, upload, backup list, and restore (full write-back or
  * configuration-only) with a two-step confirm.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-backup',
+  id: 'dsh-backup-transfer',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
     const { useState, useEffect, useRef } = React;
 
-    const NS = 'dsh-backup';
-    const API = '/dsh-backup/api';
+    const NS = 'dsh-backup-transfer';
+    const API = '/dsh-backup-transfer/api';
 
     const DICT = {
       zh: {
@@ -428,7 +428,7 @@ window.__ModuleLoader__.load({
             }
             const blob = await response.blob();
             const disposition = response.headers.get('content-disposition') ?? '';
-            const skipped = Number(response.headers.get('x-dsh-backup-skipped') ?? '0') || 0;
+            const skipped = Number(response.headers.get('x-dsh-backup-transfer-skipped') ?? '0') || 0;
             const starred = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
             const plain = /filename="([^"]+)"/i.exec(disposition);
             let name = 'backup.zip';
@@ -659,15 +659,15 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(NS, DICT), 'dsh-backup: dictionaries');
+        ctx.effect(() => ctx.locale.register(NS, DICT), 'dsh-backup-transfer: dictionaries');
         const t = ctx.locale.bind(NS);
         ctx.slots.inject('settings.section.icon', () => ctx.slots.register(
-          { name: 'settings.section.icon', id: 'dsh-backup' },
+          { name: 'settings.section.icon', id: 'dsh-backup-transfer' },
           (owner = {}) => h(Icon, { size: owner.size ?? 16 }),
         ));
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
-          id: 'dsh-backup',
+          id: 'dsh-backup-transfer',
           order: 45,
           label: () => t('nav'),
           locale: NS,

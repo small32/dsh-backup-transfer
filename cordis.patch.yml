@@ -10,6 +10,6 @@
 #     allowPrivateNetwork: false
 #     allowedHosts: ['dav.example.com', 'nas.lan']
 - insert:
-    - id: dsh-backup
+    - id: dsh-backup-transfer
       name: 'dsh-backup-transfer'
       config: {}

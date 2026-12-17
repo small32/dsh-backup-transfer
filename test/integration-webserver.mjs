@@ -1,4 +1,4 @@
-// Real Cordis + DSH WebServer integration check for dsh-backup.
+// Real Cordis + DSH WebServer integration check for dsh-backup-transfer.
 // Run with the DSH Electron runtime (ELECTRON_RUN_AS_NODE=1):
 //   $env:ELECTRON_RUN_AS_NODE='1'; & $env:DSH_NODE_EXECUTABLE test/integration-webserver.mjs
 // It uses a temporary profile directory and DSH_HOME and never touches the
@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readZip } from '../lib/zip.js';
 
 const pluginDir = fileURLToPath(new URL('..', import.meta.url));
-const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-integration-'));
+const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-transfer-integration-'));
 const tmpProfile = join(tmpRoot, 'profile');
 mkdirSync(tmpProfile, { recursive: true });
 writeFileSync(join(tmpProfile, 'package.json'), JSON.stringify({

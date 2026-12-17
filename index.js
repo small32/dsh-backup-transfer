@@ -1,5 +1,5 @@
 /**
- * dsh-backup — host plugin.
+ * dsh-backup-transfer — host plugin.
  *
  * Standalone WebDAV plugin backup for DSH: backs up the profile configuration
  * and every third-party plugin package as a timestamped ZIP archive to any
@@ -11,7 +11,7 @@
  * registered by client.js.
  *
  * How it plugs in:
- *  - registers one exact route, POST /dsh-backup/api, which WebServer
+ *  - registers one exact route, POST /dsh-backup-transfer/api, which WebServer
  *    authorizes (browser login) and dispatches like any other route;
  *  - the client half renders the「插件备份和迁移」Settings section and calls
  *    that route for every action.
@@ -23,10 +23,10 @@ import { normalizeSettings } from './lib/policy.js';
 import { createWebdavHandler } from './lib/routes.js';
 import * as secretStore from './lib/secret.js';
 
-export const name = 'dsh-backup';
+export const name = 'dsh-backup-transfer';
 
 /** The exact route this plugin registers for its own handler. */
-export const ROUTE_PATH = '/dsh-backup/api';
+export const ROUTE_PATH = '/dsh-backup-transfer/api';
 
 function dshHome() {
   const configured = process.env.DSH_HOME;
@@ -77,7 +77,7 @@ async function start(ctx, settings) {
     editSettings,
   });
   const unregister = ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, handler: handle });
-  ctx.logger?.info?.(`[dsh-backup] WebDAV backup route ready at ${ROUTE_PATH}`);
+  ctx.logger?.info?.(`[dsh-backup-transfer] WebDAV backup route ready at ${ROUTE_PATH}`);
   return () => unregister();
 }
 
@@ -90,12 +90,12 @@ export function apply(ctx, config) {
       disposed = true;
       teardown();
       teardown = () => {};
-    }, 'dsh-backup: teardown');
+    }, 'dsh-backup-transfer: teardown');
     void start(hostCtx, settings).then((cleanup) => {
       if (disposed) cleanup();
       else teardown = cleanup;
     }).catch((error) => {
-      ctx.logger?.warn?.(`[dsh-backup] ${error instanceof Error ? error.message : String(error)}`);
+      ctx.logger?.warn?.(`[dsh-backup-transfer] ${error instanceof Error ? error.message : String(error)}`);
     });
   });
 }

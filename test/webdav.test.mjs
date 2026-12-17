@@ -1,4 +1,4 @@
-// Unit tests for dsh-backup: policy, ZIP codec, archive collect/restore,
+// Unit tests for dsh-backup-transfer: policy, ZIP codec, archive collect/restore,
 // WebDAV client against a local mock server, and the route handler.
 // DSH_HOME points at a temp dir so the remembered-password file is never real.
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ import * as secretStore from '../lib/secret.js';
 import { createWebdavHandler } from '../lib/routes.js';
 import { ROUTE_PATH, resolveProfile } from '../index.js';
 
-const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-test-'));
+const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-transfer-test-'));
 const fakeProfileDir = join(tmpRoot, 'profile');
 mkdirSync(fakeProfileDir);
 writeFileSync(join(fakeProfileDir, 'package.json'), JSON.stringify({
@@ -743,7 +743,7 @@ describe('HTTP WebDAV client', () => {
   });
 });
 
-describe('POST /dsh-backup/api handler', () => {
+describe('POST /dsh-backup-transfer/api handler', () => {
   let server;
   let origin;
   let dav;

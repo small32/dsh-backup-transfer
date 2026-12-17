@@ -45,15 +45,15 @@ const ctxStub = {
 plugin.apply(ctxStub);
 
 // Dictionaries registered for all three locales, with the nav label.
-assert.ok(dictionaries['dsh-backup'] !== undefined, 'locale dictionaries registered');
+assert.ok(dictionaries['dsh-backup-transfer'] !== undefined, 'locale dictionaries registered');
 for (const lang of ['zh', 'en', 'ja']) {
-  assert.ok(typeof dictionaries['dsh-backup'][lang].nav === 'string', `${lang} nav label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].nav === 'string', `${lang} nav label`);
 }
-assert.equal(dictionaries['dsh-backup'].zh.nav, '插件备份和迁移');
+assert.equal(dictionaries['dsh-backup-transfer'].zh.nav, '插件备份和迁移');
 
 // The settings section and its icon are registered.
-const section = components['settings.section:dsh-backup'];
-const icon = components['settings.section.icon:dsh-backup'];
+const section = components['settings.section:dsh-backup-transfer'];
+const icon = components['settings.section.icon:dsh-backup-transfer'];
 assert.ok(section !== undefined, 'settings.section entry registered');
 assert.equal(section.spec.order, 45);
 assert.ok(icon !== undefined, 'settings.section.icon entry registered');
@@ -65,7 +65,7 @@ assert.match(iconHtml, /<svg/);
 // The panel renders its sections and controls (effects do not run, so no fetch;
 // the write-back buttons appear only after a file is selected, so they are not
 // asserted here — the list/selection logic is covered by the unit tests).
-const t = (key) => dictionaries['dsh-backup'].zh[key] ?? key;
+const t = (key) => dictionaries['dsh-backup-transfer'].zh[key] ?? key;
 const html = renderToString(section.component({ t }));
 assert.match(html, /插件备份和迁移/);
 assert.match(html, /连接 WebDAV/);
