@@ -1,22 +1,76 @@
-// Optional render test for client.js (the Settings panel component).
-// react + react-dom are NOT plugin dependencies; install them in a temporary
-// folder and run this file from there with the plugin's client.js path:
-//   npm install --prefix %TEMP%\dwb-render-test react react-dom
+// Render tests for client.js (the Settings panel component).
+// react, react-dom and jsdom are NOT plugin dependencies; install them in a
+// temporary folder and run this file from there with the plugin's client.js:
+//   npm install --prefix %TEMP%\dwb-render-test react react-dom jsdom
 //   set DSHM_WEBDAV_CLIENT=<absolute path to the plugin's client.js>
 //   copy test\client-render.mjs %TEMP%\dwb-render-test\ && node %TEMP%\dwb-render-test\client-render.mjs
+//
+// Two layers: react-dom/server for the static markup, and a real jsdom mount
+// with a stubbed fetch for the interactive settings panel (effects run, the
+// plugin checkboxes render, ticking and the picked-plugin buttons work).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import React from 'react';
+import React, { act } from 'react';
 import { renderToString } from 'react-dom/server';
+import { createRoot } from 'react-dom/client';
+import { JSDOM } from 'jsdom';
 
 const clientPath = process.env.DSHM_WEBDAV_CLIENT || fileURLToPath(new URL('../client.js', import.meta.url));
 const clientCode = readFileSync(clientPath, 'utf8');
 
+// --- DOM for the interactive render -----------------------------------------
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' });
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true });
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+dom.window.HTMLAnchorElement.prototype.click = function () {}; // downloads are stubbed
+
+const apiCalls = [];
+function jsonResponse(body, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) };
+}
+async function mockFetch(url, init = {}) {
+  let body = null;
+  if (typeof init.body === 'string') { try { body = JSON.parse(init.body); } catch { body = null; } }
+  apiCalls.push({ url: String(url), body });
+  const action = body !== null ? body.action : '';
+  if (action === 'info') {
+    return jsonResponse({ ok: true, backupName: 'DSH', machineName: '14Air', profileName: 'desktop', secret: { url: 'http://dav.example/backup/', username: 'alice' } });
+  }
+  if (action === 'pluginsLocal') {
+    return jsonResponse({ ok: true, plugins: [
+      { name: 'alpha', files: 3, bytes: 1024, symlinked: false },
+      { name: 'beta', files: 2, bytes: 512, symlinked: true },
+    ] });
+  }
+  if (action === 'backup-plugin') {
+    return jsonResponse({ ok: true, file: { name: 'DSH-alpha_14Air_20261218000000.zip', url: 'http://dav.example/backup/DSH-alpha_14Air_20261218000000.zip' }, plugins: body.plugins ?? [], archive: { plugins: 1, files: 4, skipped: [], skippedCount: 0 } });
+  }
+  if (action === 'list') {
+    return jsonResponse({ ok: true, directory: 'http://dav.example/backup/', files: [] });
+  }
+  if (action === 'export') {
+    return {
+      ok: true, status: 200,
+      headers: { get: (name) => (String(name).toLowerCase() === 'content-disposition' ? 'attachment; filename="DSH-alpha_14Air_20261218000000.zip"' : null) },
+      blob: async () => ({ size: 1234 }),
+    };
+  }
+  return jsonResponse({ ok: false, error: `unexpected action ${action}` }, 400);
+}
+
 let registered = null;
-const loaderScope = { window: { __ModuleLoader__: { load(definition) { registered = definition; } } } };
-// client.js reads the global `window.__ModuleLoader__`; run it with a stub global.
+const loaderScope = {
+  window: dom.window,
+  document: dom.window.document,
+  fetch: mockFetch,
+  URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+};
+loaderScope.window.__ModuleLoader__ = { load(definition) { registered = definition; } };
+// client.js reads the global `window.__ModuleLoader__`; run it with a DOM-backed global.
 runInNewContext(clientCode, loaderScope);
 assert.ok(registered !== null, 'client.js registered a module factory');
 
@@ -69,9 +123,8 @@ assert.ok(icon !== undefined, 'settings.section.icon entry registered');
 const iconHtml = renderToString(icon.component({ size: 16 }));
 assert.match(iconHtml, /<svg/);
 
-// The panel renders its sections and controls (effects do not run, so no fetch;
-// the write-back buttons appear only after a file is selected, so they are not
-// asserted here — the list/selection logic is covered by the unit tests).
+// The panel renders its sections and controls (SSR: effects do not run, so no
+// fetch; the plugin list is filled in the interactive mount below).
 const t = (key) => dictionaries['dsh-backup-transfer'].zh[key] ?? key;
 const html = renderToString(section.component({ t }));
 assert.match(html, /插件备份和迁移/);
@@ -89,4 +142,63 @@ assert.match(html, /dwb-section/);
 assert.match(html, /单独备份插件/, 'the picked-plugin backup group is rendered');
 assert.ok(!/完整写回所选/.test(html), 'write-back buttons wait for a selection');
 
+// --- interactive mount: effects run against the stubbed API -----------------
+const container = dom.window.document.getElementById('root');
+const root = createRoot(container);
+const settle = async (ms = 30) => { await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); }); };
+await act(async () => { root.render(React.createElement(section.component, { t })); });
+await settle();
+
+const bodyText = () => container.textContent;
+const buttonByText = (label) => [...container.querySelectorAll('button')].find(button => button.textContent === label);
+const pluginChecks = () => [...container.querySelectorAll('.dwb-plugin-list input[type="checkbox"]')];
+
+assert.match(bodyText(), /单独备份插件/);
+let checks = pluginChecks();
+assert.equal(checks.length, 2, 'the profile plugins are rendered as checkboxes');
+assert.match(bodyText(), /alpha/);
+assert.match(bodyText(), /beta/);
+assert.match(bodyText(), /beta · 符号链接，保留原样/, 'a symlinked plugin is marked');
+assert.ok(buttonByText('上传所选插件'), 'the upload-picked button is rendered');
+assert.ok(buttonByText('导出所选 ZIP'), 'the export-picked button is rendered');
+assert.equal(buttonByText('上传所选插件').disabled, true, 'upload stays disabled until a plugin is ticked');
+assert.equal(buttonByText('导出所选 ZIP').disabled, true, 'export stays disabled until a plugin is ticked');
+assert.equal(checks.every(check => check.checked === false), true, 'nothing is ticked by default');
+
+// Tick alpha → the buttons enable; uploading sends the ticked plugin.
+await act(async () => { checks[0].click(); });
+assert.equal(pluginChecks()[0].checked, true);
+assert.equal(buttonByText('上传所选插件').disabled, false);
+assert.equal(buttonByText('导出所选 ZIP').disabled, false);
+await act(async () => { buttonByText('上传所选插件').click(); });
+await settle();
+let uploadCalls = apiCalls.filter(call => call.body !== null && call.body.action === 'backup-plugin');
+assert.equal(uploadCalls.length, 1, 'clicking upload called the backup-plugin action');
+assert.deepEqual(uploadCalls[0].body.plugins, ['alpha']);
+assert.match(bodyText(), /所选插件备份已上传/);
+
+// Tick beta too → both names are sent (multi-select).
+checks = pluginChecks();
+await act(async () => { checks[1].click(); });
+await act(async () => { buttonByText('上传所选插件').click(); });
+await settle();
+uploadCalls = apiCalls.filter(call => call.body !== null && call.body.action === 'backup-plugin');
+assert.deepEqual(uploadCalls.at(-1).body.plugins, ['alpha', 'beta'], 'multi-select sends every ticked plugin');
+
+// Clear all → the buttons disable again.
+await act(async () => { buttonByText('全不选').click(); });
+assert.equal(buttonByText('上传所选插件').disabled, true);
+assert.equal(buttonByText('导出所选 ZIP').disabled, true);
+assert.equal(pluginChecks().every(check => check.checked === false), true);
+
+// Tick alpha again → export sends the ticked list.
+await act(async () => { pluginChecks()[0].click(); });
+await act(async () => { buttonByText('导出所选 ZIP').click(); });
+await settle();
+const exportCalls = apiCalls.filter(call => call.body !== null && call.body.action === 'export');
+assert.equal(exportCalls.length, 1, 'clicking export called the export action');
+assert.deepEqual(exportCalls[0].body.plugins, ['alpha']);
+assert.match(bodyText(), /所选插件 ZIP 已导出/);
+
+await act(async () => { root.unmount(); });
 console.log('CLIENT RENDER TESTS OK');

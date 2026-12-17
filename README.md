@@ -11,6 +11,9 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 - **设置里的单独入口**：注册 `settings.section`（与 dshmarket 注册其设置项相同的机制），设置面板里出现「插件备份和迁移」一项，含连接、命名、备份、恢复、本地导入导出五个分组。
 - **自动命名的 ZIP 压缩包**：每次上传备份写入 `<backupName>_<machineName>_<YYYYMMDDHHMMSS>.zip`（本地时间、24 小时制），例如 `DSH_14Air_20261217111455.zip`。同一秒内连续备份两次会同名覆盖。
 - **单独备份某个（或某几个）插件**：备份分组里列出当前 profile 的第三方插件（带复选框，可全选/全不选，`link:` 插件标为「符号链接，保留原样」）。勾选一个或几个后「上传所选插件」/「导出所选 ZIP」：压缩包只含所选插件的 `plugins/<名字>/…`（profile 配置照常写入，格式与整包相同），文件名为 `DSH-<插件名>_<机器名>_<时间戳>.zip`（选多个时为 `DSH-picked-<N>_…`）；恢复/导入时只列出并写回这些插件。`pluginsLocal` 动作负责列出本机插件。
+  - **单插件包自洽**：所选插件包的 `manifest.json`、`profile/package.json`、`backup-info.json` 与 `plugins/` 描述同一组插件——`package.json` 的 `dependencies` 只留所选插件，`dsh.profile.bundles` 去掉未选中的第三方插件（内置 `@deepseek-ai/*` 保留）；`backup-info.json` 的 `pluginCount`/`pickedPlugins` 与之一致。
+  - **恢复到已有 profile 不会丢依赖**：picked 包写回 `profile/package.json` 时把所选依赖**合并**进现有 `package.json`（同名覆盖、其余依赖与 bundles 保留），而不是整份覆盖；恢复到空目录时才直接写入裁剪版。完整包的恢复行为不变。
+  - **本地导入的插件勾选**：与 WebDAV 路径相同——取消全部勾选后「完整写回所选」只写回配置、不写任何插件（`x-dwb-plugins` 为空头即空选择）；未发送该头时才写回包内全部插件。
 - **压缩包内容**：
   - `manifest.json` —— dshmarket 格式的 `dsh-profile-backup` 文档（仅配置、≤2 MB），保留互操作性；
   - `backup-info.json` —— 压缩包元数据；
@@ -88,11 +91,11 @@ DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 p
 
 ## 兼容性
 
-- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 与 `0.3.0-rc.4` 上验证通过（50 项单元测试 + 真实 Cordis/WebServer 集成测试）；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
+- 运行环境：`engines.dsh: >=0.3.0-rc.3`（DSH 0.3.0-rc.3 及更高版本均可安装）。在 `0.3.0-rc.3` 与 `0.3.0-rc.4` 上验证通过（51 项单元测试 + 真实 Cordis/WebServer 集成测试）；更高版本未验证——若目标 DSH 改了相关 API，插件可能运行时出错。
 - **不依赖 dshmarket**：不再改写 dshmarket 路由、不读取 dshmarket 的备份/密码模块、不拦截 dshmarket 界面。
 - 客户端依赖设置面板的 `settings.section` / `settings.section.icon` 插槽与 `dsh-client-locale` 语言服务（DSH 0.3.0 自带）。
 - 备份压缩包格式 `dsh-webdav-archive` v1，与旧插件 `dshmarket-http-webdav` 生成的 `.zip` 相同——**旧的 ZIP 备份仍可用本插件完整写回或仅写回配置**；`backup-info.json` 版本号大于 1 的未来格式会被拒绝；旧版单文件 `.json` 备份本插件不恢复（只认 `.zip`）。
-- 验证情况：单元测试（50 项）、真实 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-host-webserver` 集成测试、以及基于 react-dom/server 的设置页渲染测试均通过。安装后在运行中的 DSH 里确认路由已注册并受登录认证保护；**未**在真实设置页里用鼠标点击验证完整流程，也未用真实第三方 WebDAV 服务测试。
+- 验证情况：单元测试（51 项）、真实 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-host-webserver` 集成测试、以及设置页渲染测试（react-dom/server 静态渲染 + jsdom 真实挂载交互，桩掉 fetch）均通过。安装后在运行中的 DSH 里确认路由已注册并受登录认证保护；**未**在真实设置页里用鼠标点击验证完整流程，也未用真实第三方 WebDAV 服务测试。
 
 ## 安装
 
@@ -119,7 +122,7 @@ cd D:\Documents\deepseek-harness\default-workspace\dsh-backup-transfer
 node --test test/webdav.test.mjs
 ```
 
-覆盖：地址分类与白名单、时间戳/机器名命名与查询串保留、`webdavParentCollections`、profile 备份文档与截断降级、ZIP 编解码（往返/CRC/条目名安全/解压上限）、压缩包收集与密钥/日志排除、跳过项报告、完整/仅配置写回与 scope 绕过防护、压缩包插件清单与按插件选择写回（完整写回只写勾选的插件）、符号链接插件跳过（保留 link: 开发链接）、预校验与版本校验、scoped 插件命名、对本地模拟 WebDAV 服务器的上传/下载/列表/重定向/401/403/404/超时、`remember`/`forget` 密码存储与文件权限、记住的目录密码对备份文件 URL 的回退（含旧版存成文件 URL 的兼容）、同源校验、`info`/`test`/`settings`/`export`/`import`/`plugins`/`delete`/`pluginsLocal`/`backup-plugin` 动作与导入 preview、单插件或多选插件备份（只打包所选、恢复只写所选、未知/空选择被拒）、删除目标必须在当前目录内（非 zip/跨目录被拒）、策略拒绝与解压炸弹拒绝。测试用临时 `DSH_HOME`，不触碰真实密码文件与 profile。
+覆盖：地址分类与白名单、时间戳/机器名命名与查询串保留、`webdavParentCollections`、profile 备份文档与截断降级、ZIP 编解码（往返/CRC/条目名安全/解压上限）、压缩包收集与密钥/日志排除、跳过项报告、完整/仅配置写回与 scope 绕过防护、压缩包插件清单与按插件选择写回（完整写回只写勾选的插件）、符号链接插件跳过（保留 link: 开发链接）、预校验与版本校验、scoped 插件命名、对本地模拟 WebDAV 服务器的上传/下载/列表/重定向/401/403/404/超时、`remember`/`forget` 密码存储与文件权限、记住的目录密码对备份文件 URL 的回退（含旧版存成文件 URL 的兼容）、同源校验、`info`/`test`/`settings`/`export`/`import`/`plugins`/`delete`/`pluginsLocal`/`backup-plugin` 动作与导入 preview、单插件或多选插件备份（只打包所选、恢复只写所选、未知/空选择被拒、manifest 与 profile/package.json 只列所选依赖且 bundles 裁剪一致、picked 包恢复合并依赖不丢现有依赖）、本地导入空勾选（空 `x-dwb-plugins` 头）只写配置、删除目标必须在当前目录内（非 zip/跨目录被拒）、策略拒绝与解压炸弹拒绝。测试用临时 `DSH_HOME`，不触碰真实密码文件与 profile。
 
 真实 Cordis + WebServer 集成测试（Electron 运行时，临时 profile 与 `DSH_HOME`）：
 
@@ -128,15 +131,17 @@ $env:ELECTRON_RUN_AS_NODE = '1'
 & $env:DSH_NODE_EXECUTABLE test/integration-webserver.mjs
 ```
 
-可选的设置页渲染测试（需要临时安装 `react`、`react-dom`，它们不是插件依赖）：
+可选的设置页渲染测试（需要临时安装 `react`、`react-dom`、`jsdom`，它们不是插件依赖）：
 
 ```powershell
 $env:DSHM_WEBDAV_CLIENT = (Resolve-Path .\client.js).Path
-npm install --prefix "$env:TEMP\dwb-render-test" react react-dom
+npm install --prefix "$env:TEMP\dwb-render-test" react react-dom jsdom
 Copy-Item test\client-render.mjs "$env:TEMP\dwb-render-test\"
 node "$env:TEMP\dwb-render-test\client-render.mjs"
 Remove-Item Env:\DSHM_WEBDAV_CLIENT
 ```
+
+渲染测试两层：`react-dom/server` 的静态标记断言，以及 jsdom 真实挂载（桩掉 `fetch`）的交互测试——effects 跑完后渲染出插件复选框，验证默认未勾选时按钮禁用、勾选后启用、上传/导出发送所选的 `plugins` 列表、多选、全不选后再次禁用。
 
 ## 文件
 

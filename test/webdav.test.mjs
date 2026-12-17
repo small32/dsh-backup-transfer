@@ -455,7 +455,11 @@ describe('backup archive (collect + restore)', () => {
 
   test('collectArchive can pack a picked subset of plugins (one or several)', () => {
     const dir = mkdtempSync(join(tmpRoot, 'picked-'));
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'picked', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0', gamma: '1.0.0' } }));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'picked', private: true,
+      dependencies: { alpha: '1.0.0', beta: '1.0.0', gamma: '1.0.0' },
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'alpha', 'beta', 'gamma'] } },
+    }));
     writeFileSync(join(dir, 'settings.txt'), 'hello\n');
     for (const plugin of ['alpha', 'beta', 'gamma']) {
       mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
@@ -472,11 +476,44 @@ describe('backup archive (collect + restore)', () => {
     assert.ok(entries.has('profile/package.json'));
     assert.ok(entries.has('manifest.json'));
     assert.ok(entries.has('backup-info.json'));
-    // The picked archive restores through the same path: only the picked plugins are written.
+
+    // The manifest, profile/package.json, plugins/ and backup-info all agree:
+    // only the picked plugins are declared (built-in bundles are kept).
+    const manifest = JSON.parse(entries.get('manifest.json').data.toString('utf8'));
+    const manifestPkg = manifest.files.find(file => file.path === 'package.json').json;
+    assert.deepEqual(Object.keys(manifestPkg.dependencies), ['alpha', 'gamma']);
+    assert.deepEqual(manifestPkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'alpha', 'gamma']);
+    const profilePkg = JSON.parse(entries.get('profile/package.json').data.toString('utf8'));
+    assert.deepEqual(Object.keys(profilePkg.dependencies), ['alpha', 'gamma']);
+    assert.deepEqual(profilePkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'alpha', 'gamma']);
+    assert.deepEqual(listArchivePlugins(bytes).map(plugin => plugin.name), ['alpha', 'gamma']);
+
+    // Restoring into a fresh target writes the picked plugins and the trimmed
+    // package.json (the archive is self-consistent).
     const target = mkdtempSync(join(tmpRoot, 'picked-restore-'));
     const report = extractForRestore(bytes, target, { scope: 'full' });
     assert.deepEqual(report.plugins, ['alpha', 'gamma']);
     assert.equal(existsSync(join(target, 'node_modules', 'beta', 'index.js')), false);
+    const freshPkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
+    assert.deepEqual(Object.keys(freshPkg.dependencies), ['alpha', 'gamma']);
+
+    // Restoring over an existing profile must not wipe its other dependencies:
+    // the picked dependencies are merged into the existing package.json.
+    const existingTarget = mkdtempSync(join(tmpRoot, 'picked-merge-'));
+    writeFileSync(join(existingTarget, 'package.json'), JSON.stringify({
+      name: 'existing-profile', private: true,
+      dependencies: { alpha: '0.9.0', beta: '1.0.0', delta: '2.0.0' },
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'alpha', 'beta', 'delta'] } },
+    }));
+    const merged = extractForRestore(bytes, existingTarget, { scope: 'full' });
+    assert.deepEqual(merged.plugins, ['alpha', 'gamma']);
+    const mergedPkg = JSON.parse(readFileSync(join(existingTarget, 'package.json'), 'utf8'));
+    assert.equal(mergedPkg.name, 'existing-profile');
+    assert.deepEqual(Object.keys(mergedPkg.dependencies).sort(), ['alpha', 'beta', 'delta', 'gamma']);
+    assert.equal(mergedPkg.dependencies.alpha, '1.0.0', 'the picked dependency overrides the old version');
+    assert.equal(mergedPkg.dependencies.beta, '1.0.0', 'unrelated existing dependency is kept');
+    assert.deepEqual(mergedPkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'alpha', 'beta', 'delta', 'gamma']);
+
     // Empty selection is refused.
     assert.throws(() => collectArchive({ profile: { name: 'picked', dir }, settings: normalizeSettings({}), plugins: [] }), /no plugin selected|没有选中/);
     // Listing the profile's plugins reports each dependency.
@@ -1317,6 +1354,34 @@ describe('POST /dsh-backup-transfer/api handler', () => {
     });
     assert.equal(notZip.status, 400);
     assert.match((await notZip.json()).error, /\.zip/);
+  });
+
+  test('local import with an empty plugin selection writes configuration only', async () => {
+    const exported = await post({ action: 'export' });
+    const bytes = Buffer.from(await exported.arrayBuffer());
+    writeFileSync(join(fakeProfileDir, 'settings.txt'), 'changed-locally\n');
+    rmSync(join(fakeProfileDir, 'node_modules', 'demo-plugin', 'index.js'), { force: true });
+    // An empty x-dwb-plugins header means "none ticked": only configuration is written.
+    const emptySelection = await fetch(`${origin}${ROUTE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/zip', 'x-dwb-scope': 'full', 'x-dwb-plugins': '', origin },
+      body: bytes,
+    });
+    assert.equal(emptySelection.status, 200);
+    const body = await emptySelection.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.restored.plugins, []);
+    assert.equal(readFileSync(join(fakeProfileDir, 'settings.txt'), 'utf8'), 'hello\nworld\n', 'configuration is written');
+    assert.equal(existsSync(join(fakeProfileDir, 'node_modules', 'demo-plugin', 'index.js')), false, 'no plugin file is written when nothing is ticked');
+    // Without the header the whole archive is written.
+    const whole = await fetch(`${origin}${ROUTE_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/zip', 'x-dwb-scope': 'full', origin },
+      body: bytes,
+    });
+    assert.equal(whole.status, 200);
+    assert.deepEqual((await whole.json()).restored.plugins, ['demo-plugin']);
+    assert.equal(readFileSync(join(fakeProfileDir, 'node_modules', 'demo-plugin', 'index.js'), 'utf8'), 'module.exports = 1;\n');
   });
 
   test('local import refuses archives whose uncompressed output exceeds the cap', async () => {

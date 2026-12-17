@@ -17,7 +17,9 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-backup-transfer-integration-'));
 const tmpProfile = join(tmpRoot, 'profile');
 mkdirSync(tmpProfile, { recursive: true });
 writeFileSync(join(tmpProfile, 'package.json'), JSON.stringify({
-  name: 'dsh-profile-integration', private: true, dependencies: { demo: '1.0.0', extra: '1.0.0' },
+  name: 'dsh-profile-integration', private: true,
+  dependencies: { demo: '1.0.0', extra: '1.0.0' },
+  dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'demo', 'extra'] } },
 }));
 writeFileSync(join(tmpProfile, 'settings.txt'), 'integration\n');
 mkdirSync(join(tmpProfile, 'node_modules', 'demo'), { recursive: true });
@@ -192,6 +194,32 @@ try {
   const oneListed = await post(plugin.ROUTE_PATH, { action: 'plugins', url: oneUploadBody.file.url, username: 'alice', password: 's3cret' });
   assert.deepEqual((await oneListed.json()).plugins.map(entry => entry.name), ['extra']);
 
+  // The picked archive is self-consistent: manifest, profile/package.json,
+  // plugins/ and backup-info.json all name only the picked plugin.
+  const oneManifest = JSON.parse(oneEntries.get('manifest.json').data.toString('utf8'));
+  const oneManifestPkg = oneManifest.files.find(file => file.path === 'package.json').json;
+  assert.deepEqual(Object.keys(oneManifestPkg.dependencies), ['extra']);
+  assert.deepEqual(oneManifestPkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'extra']);
+  const oneInfo = JSON.parse(oneEntries.get('backup-info.json').data.toString('utf8'));
+  assert.equal(oneInfo.pluginCount, 1);
+  assert.deepEqual(oneInfo.pickedPlugins, ['extra']);
+  const oneProfilePkg = JSON.parse(oneEntries.get('profile/package.json').data.toString('utf8'));
+  assert.deepEqual(Object.keys(oneProfilePkg.dependencies), ['extra']);
+  assert.deepEqual(oneProfilePkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'extra']);
+
+  // Restoring the one-plugin archive writes only that plugin and merges its
+  // dependency into the existing profile package.json (other deps stay).
+  writeFileSync(join(tmpProfile, 'node_modules', 'extra', 'index.js'), 'locally-changed');
+  const oneRestore = await post(plugin.ROUTE_PATH, { action: 'restore', url: oneUploadBody.file.url, username: 'alice', password: 's3cret', remember: false });
+  const oneRestoreBody = await oneRestore.json();
+  console.log('POST restore (picked archive) ->', oneRestore.status, JSON.stringify(oneRestoreBody.restored));
+  assert.equal(oneRestore.status, 200);
+  assert.deepEqual(oneRestoreBody.restored.plugins, ['extra']);
+  assert.equal(readFileSync(join(tmpProfile, 'node_modules', 'extra', 'index.js'), 'utf8'), 'module.exports = "extra";\n');
+  const mergedPkg = JSON.parse(readFileSync(join(tmpProfile, 'package.json'), 'utf8'));
+  assert.deepEqual(Object.keys(mergedPkg.dependencies).sort(), ['demo', 'extra'], 'existing dependencies survive a picked-archive restore');
+  assert.deepEqual(mergedPkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', 'demo', 'extra']);
+
   assert.equal((await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', plugins: ['nope'] })).status, 400);
   assert.equal((await post(plugin.ROUTE_PATH, { action: 'backup-plugin', url, username: 'alice', password: 's3cret', plugins: [] })).status, 400);
 
@@ -341,6 +369,21 @@ try {
   assert.equal(readFileSync(join(tmpProfile, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
   assert.equal(existsSync(join(tmpProfile, 'node_modules', 'beta', 'index.js')), false, 'unselected plugin is not written');
   assert.equal(readFileSync(join(tmpProfile, 'settings.txt'), 'utf8'), 'two-plugin\n');
+
+  // Local import with none ticked (empty x-dwb-plugins header) writes
+  // configuration only, even for a one-plugin archive.
+  writeFileSync(join(tmpProfile, 'settings.txt'), 'changed-locally\n');
+  writeFileSync(join(tmpProfile, 'node_modules', 'extra', 'index.js'), 'locally-changed');
+  const oneZipBytes = dav.state.files.get(`/dav/dsh/${oneUploadBody.file.name}`);
+  const emptySelection = await fetch(`${origin}${plugin.ROUTE_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/zip', 'x-dwb-scope': 'full', 'x-dwb-plugins': '', origin }, body: oneZipBytes,
+  });
+  const emptySelectionBody = await emptySelection.json();
+  console.log('POST import (none ticked) ->', emptySelection.status, JSON.stringify(emptySelectionBody.restored));
+  assert.equal(emptySelection.status, 200);
+  assert.deepEqual(emptySelectionBody.restored.plugins, [], 'nothing ticked writes no plugin');
+  assert.equal(readFileSync(join(tmpProfile, 'settings.txt'), 'utf8'), 'integration\n', 'configuration is still written');
+  assert.equal(readFileSync(join(tmpProfile, 'node_modules', 'extra', 'index.js'), 'utf8'), 'locally-changed', 'the plugin file is left untouched');
 
   console.log('INTEGRATION OK');
 } finally {
