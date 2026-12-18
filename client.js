@@ -70,6 +70,8 @@ window.__ModuleLoader__.load({
         selectAll: '全选',
         selectNone: '全不选',
         skippedPlugins: '个插件被跳过（符号链接，保留原样）',
+        relinkedPlugins: '个插件已重建（跨系统链接已修复）',
+        unrepairedLinks: '个断链保留（需完整写回才能修复）',
         symlinkedMarker: '符号链接，保留原样',
         deleteBackup: '删除',
         confirmDelete: '确认删除',
@@ -136,6 +138,8 @@ window.__ModuleLoader__.load({
         selectAll: 'Select all',
         selectNone: 'Clear',
         skippedPlugins: 'plugins skipped (symlinked, kept as-is)',
+        relinkedPlugins: 'plugins relinked (cross-system links repaired)',
+        unrepairedLinks: 'broken links kept (full write-back needed)',
         symlinkedMarker: 'symlinked, kept as-is',
         deleteBackup: 'Delete',
         confirmDelete: 'Confirm delete',
@@ -202,6 +206,8 @@ window.__ModuleLoader__.load({
         selectAll: 'すべて選択',
         selectNone: 'すべて解除',
         skippedPlugins: 'プラグインをスキップ（シンボリックリンクを維持）',
+        relinkedPlugins: 'プラグインを再接続（クロスシステムのリンクを修復）',
+        unrepairedLinks: '切れたリンクを維持（完全な書き戻しが必要）',
         symlinkedMarker: 'シンボリックリンク（維持）',
         deleteBackup: '削除',
         confirmDelete: '削除を確認',
@@ -715,6 +721,10 @@ window.__ModuleLoader__.load({
           }
           const skippedCount = Array.isArray(report.skippedPlugins) ? report.skippedPlugins.length : 0;
           if (skippedCount > 0) parts.push(`${skippedCount} ${t('skippedPlugins')}`);
+          const relinkedCount = Array.isArray(report.relinkedPlugins) ? report.relinkedPlugins.length : 0;
+          if (relinkedCount > 0) parts.push(`${relinkedCount} ${t('relinkedPlugins')}`);
+          const unrepairedCount = Array.isArray(report.unrepairedLinks) ? report.unrepairedLinks.length : 0;
+          if (unrepairedCount > 0) parts.push(`${unrepairedCount} ${t('unrepairedLinks')}`);
           const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
           if (failureCount > 0) parts.push(`${failureCount} failed`);
           setRestoreMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });
@@ -808,6 +818,10 @@ window.__ModuleLoader__.load({
             }
             const skippedCount = Array.isArray(report.skippedPlugins) ? report.skippedPlugins.length : 0;
             if (skippedCount > 0) parts.push(`${skippedCount} ${t('skippedPlugins')}`);
+            const relinkedCount = Array.isArray(report.relinkedPlugins) ? report.relinkedPlugins.length : 0;
+            if (relinkedCount > 0) parts.push(`${relinkedCount} ${t('relinkedPlugins')}`);
+            const unrepairedCount = Array.isArray(report.unrepairedLinks) ? report.unrepairedLinks.length : 0;
+            if (unrepairedCount > 0) parts.push(`${unrepairedCount} ${t('unrepairedLinks')}`);
             const failureCount = Array.isArray(report.errors) ? report.errors.length : 0;
             if (failureCount > 0) parts.push(`${failureCount} failed`);
             setLocalMsg({ text: `${parts.join(' · ')}. ${t('restartNote')}`, error: failureCount > 0 });

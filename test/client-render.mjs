@@ -50,7 +50,17 @@ async function mockFetch(url, init = {}) {
     return jsonResponse({ ok: true, file: { name: 'DSH-alpha_14Air_20261218000000.zip', url: 'http://dav.example/backup/DSH-alpha_14Air_20261218000000.zip' }, plugins: body.plugins ?? [], archive: { plugins: 1, files: 4, skipped: [], skippedCount: 0 } });
   }
   if (action === 'list') {
-    return jsonResponse({ ok: true, directory: 'http://dav.example/backup/', files: [] });
+    return jsonResponse({ ok: true, directory: 'http://dav.example/backup/', files: [
+      { name: 'DSH_14Air_20261218000000.zip', url: 'http://dav.example/backup/DSH_14Air_20261218000000.zip', size: 1234, lastModified: Date.now() },
+    ] });
+  }
+  if (action === 'plugins') {
+    return jsonResponse({ ok: true, plugins: [{ name: 'alpha', files: 2, bytes: 512, symlinked: false }] });
+  }
+  if (action === 'restore') {
+    return jsonResponse({ ok: true, restartRequired: true, scope: 'full', restored: {
+      files: 3, plugins: ['alpha'], skippedPlugins: [], relinkedPlugins: ['alpha'], unrepairedLinks: [], errors: [],
+    } });
   }
   if (action === 'export') {
     return {
@@ -110,6 +120,8 @@ for (const lang of ['zh', 'en', 'ja']) {
   assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].singleBackup === 'string', `${lang} picked-plugin backup label`);
   assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].uploadPlugin === 'string', `${lang} upload picked label`);
   assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].exportPlugin === 'string', `${lang} export picked label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].relinkedPlugins === 'string', `${lang} relinked report label`);
+  assert.ok(typeof dictionaries['dsh-backup-transfer'][lang].unrepairedLinks === 'string', `${lang} unrepaired report label`);
 }
 
 // The settings section and its icon are registered.
@@ -199,6 +211,18 @@ const exportCalls = apiCalls.filter(call => call.body !== null && call.body.acti
 assert.equal(exportCalls.length, 1, 'clicking export called the export action');
 assert.deepEqual(exportCalls[0].body.plugins, ['alpha']);
 assert.match(bodyText(), /所选插件 ZIP 已导出/);
+
+// A restore report with repaired cross-system links must render its count.
+await act(async () => { buttonByText('刷新列表').click(); });
+await settle();
+const backupItem = container.querySelector('.dwb-item');
+assert.ok(backupItem, 'the backup list renders an item');
+await act(async () => { backupItem.click(); });
+await settle();
+await act(async () => { buttonByText('完整写回所选').click(); });
+await act(async () => { buttonByText('确认完整写回').click(); });
+await settle();
+assert.match(bodyText(), /1 个插件已重建（跨系统链接已修复）/, 'relinked count is rendered in the restore report');
 
 await act(async () => { root.unmount(); });
 console.log('CLIENT RENDER TESTS OK');

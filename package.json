@@ -1,6 +1,6 @@
 {
   "name": "dsh-backup-transfer",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Plugin backup & migration: pack the profile configuration and every third-party plugin into a timestamped ZIP archive, back it up to any http:// or https:// WebDAV server, export/import the same ZIP locally, and restore it from a Settings panel.",
   "license": "MIT",
   "keywords": [

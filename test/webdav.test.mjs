@@ -524,7 +524,7 @@ describe('backup archive (collect + restore)', () => {
 
   test('a symlinked plugin directory is skipped and its link kept', (t) => {
     const dir = mkdtempSync(join(tmpRoot, 'symskip-'));
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: '1.0.0', beta: '1.0.0' } }));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: 'link:/Users/old/alpha', beta: '1.0.0' } }));
     writeFileSync(join(dir, 'settings.txt'), 'hello\n');
     for (const plugin of ['alpha', 'beta']) {
       mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
@@ -532,6 +532,11 @@ describe('backup archive (collect + restore)', () => {
     }
     const { bytes } = collectArchive({ profile: { name: 'symskip', dir }, settings: normalizeSettings({}) });
     const target = mkdtempSync(join(tmpRoot, 'symskip-restore-'));
+    writeFileSync(join(target, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: 'link:/local/dev/alpha' } }));
+    writeFileSync(join(target, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/local/dev/alpha', '        version: link:../dev/alpha', '',
+    ].join('\n'));
     mkdirSync(join(target, 'node_modules'), { recursive: true });
     const outside = mkdtempSync(join(tmpRoot, 'symskip-outside-'));
     const alphaLink = join(target, 'node_modules', 'alpha');
@@ -553,6 +558,128 @@ describe('backup archive (collect + restore)', () => {
     assert.equal(readFileSync(join(target, 'settings.txt'), 'utf8'), 'hello\n', 'configuration written');
     assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'the symlink itself is kept');
     assert.equal(existsSync(join(outside, 'index.js')), false, 'nothing written through the link');
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:/local/dev/alpha', 'local dev spec wins');
+    assert.match(readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8'), /specifier: link:\/local\/dev\/alpha/);
+  });
+
+  test('a broken cross-system link is replaced and its dependency is rewritten', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'relink-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'relink', private: true, dependencies: { alpha: 'link:/Users/old/Downloads/alpha' },
+    }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'",
+      '',
+      'importers:',
+      '',
+      '  .:',
+      '    dependencies:',
+      '      alpha:',
+      '        specifier: link:/Users/old/Downloads/alpha',
+      '        version: link:../../Downloads/alpha',
+      '',
+    ].join('\n'));
+    writeFileSync(join(dir, 'settings.txt'), 'hello\n');
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'package.json'), JSON.stringify({ name: 'alpha', version: '2.3.4' }));
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'index.js'), 'alpha');
+    const { bytes } = collectArchive({ profile: { name: 'relink', dir }, settings: normalizeSettings({}) });
+
+    const target = mkdtempSync(join(tmpRoot, 'relink-target-'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(join(tmpRoot, 'missing-old-alpha'), alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    assert.equal(listArchivePlugins(bytes, { profileDir: target })[0].symlinked, false, 'broken link is selectable');
+    const report = extractForRestore(bytes, target, { scope: 'full' });
+    assert.deepEqual(report.skippedPlugins, [], 'broken link is not skipped');
+    assert.deepEqual(report.relinkedPlugins, ['alpha']);
+    assert.deepEqual(report.errors, []);
+    assert.equal(lstatSync(alphaLink).isSymbolicLink(), false, 'dead link is replaced by a real directory');
+    assert.equal(readFileSync(join(alphaLink, 'index.js'), 'utf8'), 'alpha');
+    const restoredPkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
+    assert.equal(restoredPkg.dependencies.alpha, '2.3.4');
+    const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
+    assert.match(lock, /specifier: 2\.3\.4/);
+    assert.match(lock, /version: 2\.3\.4/);
+  });
+
+  test('a fresh target profile drops archived cross-system link specs', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'fresh-source-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'fresh', private: true, dependencies: { alpha: 'link:/Users/old/Downloads/alpha' },
+    }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/Users/old/Downloads/alpha', '        version: link:../../../Downloads/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'package.json'), JSON.stringify({ name: 'alpha', version: '4.5.6' }));
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'index.js'), 'alpha');
+    const { bytes } = collectArchive({ profile: { name: 'fresh', dir }, settings: normalizeSettings({}) });
+
+    const target = mkdtempSync(join(tmpRoot, 'fresh-target-'));
+    const report = extractForRestore(bytes, target, { scope: 'full' });
+    assert.deepEqual(report.skippedPlugins, []);
+    assert.deepEqual(report.relinkedPlugins, ['alpha'], 'archived link spec triggers a relink even without a old symlink');
+    assert.equal(readFileSync(join(target, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, '4.5.6');
+    const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
+    assert.match(lock, /specifier: 4\.5\.6/);
+    assert.match(lock, /version: 4\.5\.6/);
+  });
+
+  test('scoped plugin lock keys are rewritten too', (t) => {
+    const scoped = '@scope/alpha';
+    const dir = mkdtempSync(join(tmpRoot, 'relink-scoped-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'scoped', private: true, dependencies: { [scoped]: 'link:/Users/old/@scope/alpha' } }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:',
+      `      '${scoped}':`, '        specifier: link:/Users/old/@scope/alpha',
+      '        version: link:../../@scope/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(dir, 'node_modules', '@scope', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', '@scope', 'alpha', 'package.json'), JSON.stringify({ name: scoped, version: '5.6.7' }));
+    const { bytes } = collectArchive({ profile: { name: 'scoped', dir }, settings: normalizeSettings({}) });
+    const target = mkdtempSync(join(tmpRoot, 'relink-scoped-target-'));
+    mkdirSync(join(target, 'node_modules', '@scope'), { recursive: true });
+    const scopedLink = join(target, 'node_modules', '@scope', 'alpha');
+    try {
+      symlinkSync(join(tmpRoot, 'missing-scoped-alpha'), scopedLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const report = extractForRestore(bytes, target, { scope: 'full' });
+    assert.deepEqual(report.relinkedPlugins, [scoped]);
+    const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
+    assert.match(lock, /specifier: 5\.6\.7/);
+    assert.match(lock, /version: 5\.6\.7/);
+  });
+
+  test('config-only restore reports broken links instead of hiding them', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'config-link-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'config', private: true, dependencies: { alpha: 'link:/Users/old/alpha' } }));
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'package.json'), JSON.stringify({ name: 'alpha', version: '1.2.3' }));
+    const { bytes } = collectArchive({ profile: { name: 'config', dir }, settings: normalizeSettings({}) });
+    const target = mkdtempSync(join(tmpRoot, 'config-link-target-'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(join(tmpRoot, 'missing-config-alpha'), alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const report = extractForRestore(bytes, target, { scope: 'config' });
+    assert.deepEqual(report.unrepairedLinks, ['alpha']);
+    assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'config-only restores never touch plugin links');
+    assert.match(readFileSync(join(target, 'package.json'), 'utf8'), /link:/, 'dependency spec is left alone');
   });
 
   test('full write-back restores only the selected plugins', () => {
