@@ -71,8 +71,8 @@ window.__ModuleLoader__.load({
         selectNone: '全不选',
         skippedPlugins: '个插件被跳过（符号链接，保留原样）',
         relinkedPlugins: '个插件已重建（跨系统链接已修复）',
-        unrepairedLinks: '个断链保留（需完整写回才能修复）',
-        symlinkedMarker: '符号链接，保留原样',
+        unrepairedLinks: '个本地/断链插件未修复（需完整写回）',
+        symlinkedMarker: '本地/链接插件（恢复方式见备份）',
         deleteBackup: '删除',
         confirmDelete: '确认删除',
         deleteHint: '从 WebDAV 服务器永久删除这个备份文件（无法撤销）。',
@@ -139,8 +139,8 @@ window.__ModuleLoader__.load({
         selectNone: 'Clear',
         skippedPlugins: 'plugins skipped (symlinked, kept as-is)',
         relinkedPlugins: 'plugins relinked (cross-system links repaired)',
-        unrepairedLinks: 'broken links kept (full write-back needed)',
-        symlinkedMarker: 'symlinked, kept as-is',
+        unrepairedLinks: 'local/broken plugin links not repaired (full write-back needed)',
+        symlinkedMarker: 'local/linked plugin (restore mode depends on backup)',
         deleteBackup: 'Delete',
         confirmDelete: 'Confirm delete',
         deleteHint: 'Permanently delete this backup from the WebDAV server (cannot be undone).',
@@ -207,8 +207,8 @@ window.__ModuleLoader__.load({
         selectNone: 'すべて解除',
         skippedPlugins: 'プラグインをスキップ（シンボリックリンクを維持）',
         relinkedPlugins: 'プラグインを再接続（クロスシステムのリンクを修復）',
-        unrepairedLinks: '切れたリンクを維持（完全な書き戻しが必要）',
-        symlinkedMarker: 'シンボリックリンク（維持）',
+        unrepairedLinks: 'ローカル/切れたリンクのプラグインが未修復（完全な書き戻しが必要）',
+        symlinkedMarker: 'ローカル/リンク插件（復元方式はバックアップ次第）',
         deleteBackup: '削除',
         confirmDelete: '削除を確認',
         deleteHint: 'WebDAV サーバーからこのバックアップを完全に削除します（取り消せません）。',
@@ -566,7 +566,7 @@ window.__ModuleLoader__.load({
           .then((data) => {
             if (cancelled) return;
             const list = Array.isArray(data.plugins) ? data.plugins : [];
-            setWebdavPicker({ key: chosenUrl, list, checked: new Set(list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name)) });
+            setWebdavPicker({ key: chosenUrl, list, checked: new Set(list.map((plugin) => plugin.name)) });
           })
           .catch((error) => {
             if (cancelled) return;
@@ -602,7 +602,7 @@ window.__ModuleLoader__.load({
             }
             if (cancelled) return;
             const list = Array.isArray(data.plugins) ? data.plugins : [];
-            setLocalPicker({ key, list, checked: new Set(list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name)) });
+            setLocalPicker({ key, list, checked: new Set(list.map((plugin) => plugin.name)) });
           })
           .catch((error) => {
             if (cancelled) return;
@@ -621,7 +621,7 @@ window.__ModuleLoader__.load({
       });
       const setAllWebdavPlugins = (value) => setWebdavPicker((prev) => {
         if (prev === null || prev.list === null) return prev;
-        const writable = prev.list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name);
+        const writable = prev.list.map((plugin) => plugin.name);
         return { ...prev, checked: value ? new Set(writable) : new Set() };
       });
       const toggleLocalPlugin = (name, checked) => setLocalPicker((prev) => {
@@ -632,7 +632,7 @@ window.__ModuleLoader__.load({
       });
       const setAllLocalPlugins = (value) => setLocalPicker((prev) => {
         if (prev === null || prev.list === null) return prev;
-        const writable = prev.list.filter((plugin) => !plugin.symlinked).map((plugin) => plugin.name);
+        const writable = prev.list.map((plugin) => plugin.name);
         return { ...prev, checked: value ? new Set(writable) : new Set() };
       });
 
@@ -647,9 +647,8 @@ window.__ModuleLoader__.load({
             picker.list.map((plugin) => h('label', { className: 'dwb-check', key: plugin.name },
               h('input', {
                 type: 'checkbox',
-                checked: plugin.symlinked ? false : picker.checked.has(plugin.name),
-                disabled: plugin.symlinked ? true : undefined,
-                onChange: plugin.symlinked ? undefined : (event) => onToggle(plugin.name, event.target.checked),
+                checked: picker.checked.has(plugin.name),
+                onChange: (event) => onToggle(plugin.name, event.target.checked),
               }),
               h('span', null, plugin.symlinked
                 ? `${plugin.name} · ${t('symlinkedMarker')}`

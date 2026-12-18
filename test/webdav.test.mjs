@@ -522,15 +522,24 @@ describe('backup archive (collect + restore)', () => {
     assert.ok(listed.every((plugin) => plugin.files >= 1 && plugin.bytes > 0 && plugin.symlinked === false));
   });
 
-  test('a symlinked plugin directory is skipped and its link kept', (t) => {
+  test('a local link package is embedded in the profile and restored as a relative link', (t) => {
     const dir = mkdtempSync(join(tmpRoot, 'symskip-'));
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: 'link:/Users/old/alpha', beta: '1.0.0' } }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/Users/old/alpha', '        version: link:../../old/alpha', '',
+    ].join('\n'));
     writeFileSync(join(dir, 'settings.txt'), 'hello\n');
     for (const plugin of ['alpha', 'beta']) {
       mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
       writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
     }
     const { bytes } = collectArchive({ profile: { name: 'symskip', dir }, settings: normalizeSettings({}) });
+    const entries = readZip(bytes);
+    const archivedPkg = JSON.parse(entries.get('profile/package.json').data.toString('utf8'));
+    assert.equal(archivedPkg.dependencies.alpha, 'link:./local-plugins/alpha');
+    assert.equal(archivedPkg.dependencies.beta, '1.0.0', 'registry dependency is untouched');
+    assert.equal(entries.has('profile/local-plugins/alpha/index.js'), true, 'local package source is embedded in the profile');
     const target = mkdtempSync(join(tmpRoot, 'symskip-restore-'));
     writeFileSync(join(target, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: 'link:/local/dev/alpha' } }));
     writeFileSync(join(target, 'pnpm-lock.yaml'), [
@@ -551,15 +560,206 @@ describe('backup archive (collect + restore)', () => {
       return;
     }
     const report = extractForRestore(bytes, target, { scope: 'full', plugins: ['alpha', 'beta'] });
-    assert.ok(report.skippedPlugins.includes('alpha'), 'alpha reported as skipped');
-    assert.ok(!report.plugins.includes('alpha'), 'alpha not written back');
-    assert.ok(report.plugins.includes('beta'), 'beta written back');
+    assert.deepEqual(report.localPlugins, ['alpha']);
+    assert.deepEqual(report.skippedPlugins, [], 'local link no longer skips write-back');
+    assert.ok(report.plugins.includes('alpha'), 'alpha is materialized');
+    assert.ok(report.plugins.includes('beta'), 'beta is written back');
     assert.equal(readFileSync(join(target, 'node_modules', 'beta', 'index.js'), 'utf8'), 'beta');
     assert.equal(readFileSync(join(target, 'settings.txt'), 'utf8'), 'hello\n', 'configuration written');
-    assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'the symlink itself is kept');
+    assert.equal(lstatSync(alphaLink).isSymbolicLink(), false, 'outside link is replaced by a profile-local install');
     assert.equal(existsSync(join(outside, 'index.js')), false, 'nothing written through the link');
-    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:/local/dev/alpha', 'local dev spec wins');
+    assert.equal(readFileSync(join(alphaLink, 'index.js'), 'utf8'), 'alpha');
+    assert.equal(readFileSync(join(target, 'local-plugins', 'alpha', 'index.js'), 'utf8'), 'alpha');
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:./local-plugins/alpha');
+    assert.match(readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8'), /specifier: link:\.\/local-plugins\/alpha/);
+  });
+
+  test('local-plugin sources are only written by a full selected write-back', () => {
+    const dir = mkdtempSync(join(tmpRoot, 'local-source-selection-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'selection', private: true, dependencies: { alpha: 'link:/old/alpha', beta: '1.0.0' },
+    }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/old/alpha', '        version: link:../../old/alpha', '',
+    ].join('\n'));
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes } = collectArchive({ profile: { name: 'selection', dir }, settings: normalizeSettings({}) });
+
+    const configTarget = mkdtempSync(join(tmpRoot, 'local-source-config-'));
+    const configReport = extractForRestore(bytes, configTarget, { scope: 'config' });
+    assert.deepEqual(configReport.plugins, []);
+    assert.equal(existsSync(join(configTarget, 'local-plugins', 'alpha', 'index.js')), false, 'config-only leaves local-plugin sources alone');
+    assert.equal(existsSync(join(configTarget, 'node_modules', 'alpha', 'index.js')), false);
+
+    const emptyTarget = mkdtempSync(join(tmpRoot, 'local-source-empty-'));
+    extractForRestore(bytes, emptyTarget, { plugins: [] });
+    assert.equal(existsSync(join(emptyTarget, 'local-plugins', 'alpha', 'index.js')), false, 'empty selection writes no local-plugin source');
+    assert.equal(existsSync(join(emptyTarget, 'node_modules', 'alpha', 'index.js')), false);
+
+    const subsetTarget = mkdtempSync(join(tmpRoot, 'local-source-subset-'));
+    const subset = extractForRestore(bytes, subsetTarget, { plugins: ['beta'] });
+    assert.deepEqual(subset.plugins, ['beta']);
+    assert.equal(readFileSync(join(subsetTarget, 'node_modules', 'beta', 'index.js'), 'utf8'), 'beta');
+    assert.equal(existsSync(join(subsetTarget, 'local-plugins', 'alpha', 'index.js')), false, 'unselected local-plugin source is not written');
+    assert.equal(existsSync(join(subsetTarget, 'node_modules', 'alpha', 'index.js')), false);
+  });
+
+  test('a filtered full write-back never installs a dangling local-package link', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'filtered-source-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'filtered', private: true, dependencies: { alpha: 'link:/old/alpha', beta: '1.0.0' },
+    }));
+    for (const plugin of ['alpha', 'beta']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const { bytes } = collectArchive({ profile: { name: 'filtered', dir }, settings: normalizeSettings({}) });
+
+    const devSource = mkdtempSync(join(tmpRoot, 'filtered-dev-'));
+    writeFileSync(join(devSource, 'index.js'), 'alpha');
+    const cases = [
+      { label: 'subset', plugins: ['beta'] },
+      { label: 'empty', plugins: [] },
+    ];
+    for (const { label, plugins } of cases) {
+      const target = mkdtempSync(join(tmpRoot, `filtered-${label}-`));
+      writeFileSync(join(target, 'package.json'), JSON.stringify({
+        name: 'existing', private: true, dependencies: { alpha: 'link:/local/dev/alpha', beta: '1.0.0' },
+      }, null, 2));
+      writeFileSync(join(target, 'pnpm-lock.yaml'), [
+        "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+        '        specifier: link:/local/dev/alpha', '        version: link:../dev/alpha', '',
+      ].join('\n'));
+      mkdirSync(join(target, 'node_modules'), { recursive: true });
+      const alphaLink = join(target, 'node_modules', 'alpha');
+      try {
+        symlinkSync(devSource, alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        t.skip(`symlink creation not permitted here: ${error.message}`);
+        return;
+      }
+      const report = extractForRestore(bytes, target, { scope: 'full', plugins });
+      const restored = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
+      assert.equal(restored.dependencies.alpha, 'link:/local/dev/alpha', `${label}: the working dev spec is preserved`);
+      assert.equal(existsSync(join(target, 'local-plugins', 'alpha')), false, `${label}: no dangling local source is created`);
+      assert.ok(lstatSync(alphaLink).isSymbolicLink(), `${label}: the dev link still resolves`);
+      assert.equal(existsSync(join(devSource, 'index.js')), true, `${label}: the dev source is untouched`);
+      assert.ok(report.unrepairedLinks.includes('alpha'), `${label}: the report tells the user a full write-back is still needed`);
+      assert.match(readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8'), /specifier: link:\/local\/dev\/alpha/, `${label}: the lock keeps the working spec`);
+    }
+  });
+
+  test('config-only restore keeps the current spec for portable local packages', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'config-portable-source-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'config-portable', private: true, dependencies: { alpha: 'link:/old/alpha' },
+    }));
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/old/alpha', '        version: link:../../old/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'index.js'), 'alpha');
+    const { bytes } = collectArchive({ profile: { name: 'config-portable', dir }, settings: normalizeSettings({}) });
+
+    const target = mkdtempSync(join(tmpRoot, 'config-portable-target-'));
+    writeFileSync(join(target, 'package.json'), JSON.stringify({
+      name: 'existing', private: true, dependencies: { alpha: 'link:/local/dev/alpha' },
+    }));
+    writeFileSync(join(target, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/local/dev/alpha', '        version: link:../dev/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const outside = mkdtempSync(join(tmpRoot, 'config-portable-outside-'));
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(outside, alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const report = extractForRestore(bytes, target, { scope: 'config' });
+    assert.deepEqual(report.plugins, []);
+    assert.deepEqual(report.configLocalLinks, ['alpha']);
+    assert.deepEqual(report.unrepairedLinks, ['alpha'], 'local source needs a full write-back');
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:/local/dev/alpha', 'current dev spec is preserved');
+    const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
+    assert.match(lock, /specifier: link:\/local\/dev\/alpha/);
+    assert.match(lock, /version: link:\.\.\/dev\/alpha/);
+    assert.equal(existsSync(join(target, 'local-plugins', 'alpha', 'index.js')), false);
+    assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'config-only leaves the dev link alone');
+    assert.equal(existsSync(join(outside, 'index.js')), false);
+  });
+
+  function legacyAbsoluteLinkArchive() {
+    return createZip([
+      { name: 'backup-info.json', data: Buffer.from(JSON.stringify({ format: 'dsh-webdav-archive', version: 1 })) },
+      { name: 'profile/package.json', data: Buffer.from(JSON.stringify({
+        name: 'legacy', private: true, dependencies: { alpha: 'link:/Users/old/alpha' },
+      })) },
+      { name: 'profile/pnpm-lock.yaml', data: Buffer.from([
+        "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+        '        specifier: link:/Users/old/alpha', '        version: link:../../../old/alpha', '',
+      ].join('\n')) },
+      { name: 'plugins/alpha/package.json', data: Buffer.from(JSON.stringify({ name: 'alpha', version: '2.3.4' })) },
+      { name: 'plugins/alpha/index.js', data: Buffer.from('alpha') },
+    ], new Date('2026-01-01T00:00:00Z'));
+  }
+
+  test('legacy absolute links keep a valid outside dev link', (t) => {
+    const bytes = legacyAbsoluteLinkArchive();
+    const target = mkdtempSync(join(tmpRoot, 'legacy-symskip-'));
+    writeFileSync(join(target, 'package.json'), JSON.stringify({ name: 'legacy', private: true, dependencies: { alpha: 'link:/local/dev/alpha' } }));
+    writeFileSync(join(target, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/local/dev/alpha', '        version: link:../dev/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const outside = mkdtempSync(join(tmpRoot, 'legacy-outside-'));
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(outside, alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const report = extractForRestore(bytes, target, { scope: 'full', plugins: ['alpha'] });
+    assert.deepEqual(report.skippedPlugins, ['alpha']);
+    assert.ok(!report.plugins.includes('alpha'));
+    assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'the old dev link is kept');
+    assert.equal(existsSync(join(outside, 'index.js')), false);
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:/local/dev/alpha');
     assert.match(readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8'), /specifier: link:\/local\/dev\/alpha/);
+  });
+
+  test('legacy absolute links still relink broken and fresh targets', (t) => {
+    const bytes = legacyAbsoluteLinkArchive();
+
+    const brokenTarget = mkdtempSync(join(tmpRoot, 'legacy-relink-'));
+    mkdirSync(join(brokenTarget, 'node_modules'), { recursive: true });
+    const alphaLink = join(brokenTarget, 'node_modules', 'alpha');
+    try {
+      symlinkSync(join(tmpRoot, 'missing-legacy-alpha'), alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const brokenReport = extractForRestore(bytes, brokenTarget, { scope: 'full' });
+    assert.deepEqual(brokenReport.relinkedPlugins, ['alpha']);
+    assert.equal(lstatSync(alphaLink).isSymbolicLink(), false);
+    assert.equal(JSON.parse(readFileSync(join(brokenTarget, 'package.json'), 'utf8')).dependencies.alpha, '2.3.4');
+    assert.match(readFileSync(join(brokenTarget, 'pnpm-lock.yaml'), 'utf8'), /version: 2\.3\.4/);
+
+    const freshTarget = mkdtempSync(join(tmpRoot, 'legacy-fresh-'));
+    const freshReport = extractForRestore(bytes, freshTarget, { scope: 'full' });
+    assert.deepEqual(freshReport.relinkedPlugins, ['alpha']);
+    assert.equal(readFileSync(join(freshTarget, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
+    assert.equal(JSON.parse(readFileSync(join(freshTarget, 'package.json'), 'utf8')).dependencies.alpha, '2.3.4');
   });
 
   test('a broken cross-system link is replaced and its dependency is rewritten', (t) => {
@@ -597,15 +797,17 @@ describe('backup archive (collect + restore)', () => {
     assert.equal(listArchivePlugins(bytes, { profileDir: target })[0].symlinked, false, 'broken link is selectable');
     const report = extractForRestore(bytes, target, { scope: 'full' });
     assert.deepEqual(report.skippedPlugins, [], 'broken link is not skipped');
-    assert.deepEqual(report.relinkedPlugins, ['alpha']);
+    assert.deepEqual(report.relinkedPlugins, [], 'portable local link is kept instead of rewritten to a version');
+    assert.deepEqual(report.localPlugins, ['alpha']);
     assert.deepEqual(report.errors, []);
     assert.equal(lstatSync(alphaLink).isSymbolicLink(), false, 'dead link is replaced by a real directory');
     assert.equal(readFileSync(join(alphaLink, 'index.js'), 'utf8'), 'alpha');
+    assert.equal(readFileSync(join(target, 'local-plugins', 'alpha', 'index.js'), 'utf8'), 'alpha');
     const restoredPkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
-    assert.equal(restoredPkg.dependencies.alpha, '2.3.4');
+    assert.equal(restoredPkg.dependencies.alpha, 'link:./local-plugins/alpha');
     const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
-    assert.match(lock, /specifier: 2\.3\.4/);
-    assert.match(lock, /version: 2\.3\.4/);
+    assert.match(lock, /specifier: link:\.\/local-plugins\/alpha/);
+    assert.match(lock, /version: link:\.\/local-plugins\/alpha/);
   });
 
   test('a fresh target profile drops archived cross-system link specs', () => {
@@ -625,12 +827,14 @@ describe('backup archive (collect + restore)', () => {
     const target = mkdtempSync(join(tmpRoot, 'fresh-target-'));
     const report = extractForRestore(bytes, target, { scope: 'full' });
     assert.deepEqual(report.skippedPlugins, []);
-    assert.deepEqual(report.relinkedPlugins, ['alpha'], 'archived link spec triggers a relink even without a old symlink');
+    assert.deepEqual(report.relinkedPlugins, [], 'portable link survives a fresh restore');
+    assert.deepEqual(report.localPlugins, ['alpha']);
     assert.equal(readFileSync(join(target, 'node_modules', 'alpha', 'index.js'), 'utf8'), 'alpha');
-    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, '4.5.6');
+    assert.equal(readFileSync(join(target, 'local-plugins', 'alpha', 'index.js'), 'utf8'), 'alpha');
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies.alpha, 'link:./local-plugins/alpha');
     const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
-    assert.match(lock, /specifier: 4\.5\.6/);
-    assert.match(lock, /version: 4\.5\.6/);
+    assert.match(lock, /specifier: link:\.\/local-plugins\/alpha/);
+    assert.match(lock, /version: link:\.\/local-plugins\/alpha/);
   });
 
   test('scoped plugin lock keys are rewritten too', (t) => {
@@ -655,10 +859,13 @@ describe('backup archive (collect + restore)', () => {
       return;
     }
     const report = extractForRestore(bytes, target, { scope: 'full' });
-    assert.deepEqual(report.relinkedPlugins, [scoped]);
+    assert.deepEqual(report.relinkedPlugins, []);
+    assert.deepEqual(report.localPlugins, [scoped]);
+    assert.equal(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).dependencies[scoped], 'link:./local-plugins/@scope/alpha');
+    assert.equal(readFileSync(join(target, 'local-plugins', '@scope', 'alpha', 'package.json'), 'utf8').includes('5.6.7'), true);
     const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
-    assert.match(lock, /specifier: 5\.6\.7/);
-    assert.match(lock, /version: 5\.6\.7/);
+    assert.match(lock, /specifier: link:\.\/local-plugins\/@scope\/alpha/);
+    assert.match(lock, /version: link:\.\/local-plugins\/@scope\/alpha/);
   });
 
   test('config-only restore reports broken links instead of hiding them', (t) => {
@@ -680,6 +887,56 @@ describe('backup archive (collect + restore)', () => {
     assert.deepEqual(report.unrepairedLinks, ['alpha']);
     assert.ok(lstatSync(alphaLink).isSymbolicLink(), 'config-only restores never touch plugin links');
     assert.match(readFileSync(join(target, 'package.json'), 'utf8'), /link:/, 'dependency spec is left alone');
+  });
+
+  test('config-only restore keeps the current spec for legacy absolute links', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'config-legacy-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'config-legacy', private: true, dependencies: { alpha: 'link:/Users/old/alpha' },
+    }));
+    mkdirSync(join(dir, 'node_modules', 'alpha'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'package.json'), JSON.stringify({ name: 'alpha', version: '1.2.3' }));
+    writeFileSync(join(dir, 'node_modules', 'alpha', 'index.js'), 'alpha');
+    const { bytes } = collectArchive({ profile: { name: 'config-legacy', dir }, settings: normalizeSettings({}) });
+    const entries = readZip(bytes);
+    const archivedPkg = JSON.parse(entries.get('profile/package.json').data.toString('utf8'));
+    assert.equal(archivedPkg.dependencies.alpha, 'link:./local-plugins/alpha', 'the source archive uses a portable link');
+
+    // Force a legacy absolute spec, the shape an older backup archive carries.
+    const legacyPkg = Buffer.from(JSON.stringify({
+      name: 'config-legacy', private: true, dependencies: { alpha: 'link:/Users/old/alpha' },
+    }));
+    const legacyZip = createZip([...entries].map(([name, entry]) => ({
+      name,
+      data: name === 'profile/package.json' ? legacyPkg : entry.data,
+      mtime: entry.mtime,
+    })), new Date('2026-01-01T00:00:00Z'));
+
+    const target = mkdtempSync(join(tmpRoot, 'config-legacy-target-'));
+    writeFileSync(join(target, 'package.json'), JSON.stringify({
+      name: 'existing', private: true, dependencies: { alpha: 'link:/local/dev/alpha' },
+    }));
+    writeFileSync(join(target, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      alpha:',
+      '        specifier: link:/local/dev/alpha', '        version: link:../dev/alpha', '',
+    ].join('\n'));
+    mkdirSync(join(target, 'node_modules'), { recursive: true });
+    const alphaLink = join(target, 'node_modules', 'alpha');
+    try {
+      symlinkSync(join(tmpRoot, 'config-legacy-outside'), alphaLink, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const report = extractForRestore(legacyZip, target, { scope: 'config' });
+    assert.deepEqual(report.plugins, [], 'config-only writes no plugin files');
+    assert.deepEqual(report.configLocalLinks, ['alpha']);
+    assert.deepEqual(report.unrepairedLinks, ['alpha'], 'the legacy link is reported, not silently installed');
+    const restored = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
+    assert.equal(restored.dependencies.alpha, 'link:/local/dev/alpha', 'the current local dev spec is preserved');
+    const lock = readFileSync(join(target, 'pnpm-lock.yaml'), 'utf8');
+    assert.match(lock, /specifier: link:\/local\/dev\/alpha/);
+    assert.match(lock, /version: link:\.\.\/dev\/alpha/);
   });
 
   test('full write-back restores only the selected plugins', () => {

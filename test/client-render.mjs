@@ -170,7 +170,7 @@ let checks = pluginChecks();
 assert.equal(checks.length, 2, 'the profile plugins are rendered as checkboxes');
 assert.match(bodyText(), /alpha/);
 assert.match(bodyText(), /beta/);
-assert.match(bodyText(), /beta · 符号链接，保留原样/, 'a symlinked plugin is marked');
+assert.match(bodyText(), /beta · 本地\/链接插件（恢复方式见备份）/, 'a local/linked plugin is marked');
 assert.ok(buttonByText('上传所选插件'), 'the upload-picked button is rendered');
 assert.ok(buttonByText('导出所选 ZIP'), 'the export-picked button is rendered');
 assert.equal(buttonByText('上传所选插件').disabled, true, 'upload stays disabled until a plugin is ticked');
