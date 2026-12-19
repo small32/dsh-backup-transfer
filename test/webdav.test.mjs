@@ -522,6 +522,33 @@ describe('backup archive (collect + restore)', () => {
     assert.ok(listed.every((plugin) => plugin.files >= 1 && plugin.bytes > 0 && plugin.symlinked === false));
   });
 
+  test('listProfilePlugins puts local/linked plugins at the top', (t) => {
+    const dir = mkdtempSync(join(tmpRoot, 'list-order-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'list-order', private: true,
+      dependencies: { zeta: '1.0.0', alpha: '1.0.0', mid: '1.0.0', zulu: 'link:/outside/zulu' },
+    }));
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    // zulu is a symlink to an outside directory, not a real directory here.
+    for (const plugin of ['zeta', 'alpha', 'mid']) {
+      mkdirSync(join(dir, 'node_modules', plugin), { recursive: true });
+      writeFileSync(join(dir, 'node_modules', plugin, 'index.js'), plugin);
+    }
+    const outside = mkdtempSync(join(tmpRoot, 'list-order-outside-'));
+    writeFileSync(join(outside, 'index.js'), 'zulu');
+    try {
+      symlinkSync(outside, join(dir, 'node_modules', 'zulu'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      t.skip(`symlink creation not permitted here: ${error.message}`);
+      return;
+    }
+    const listed = listProfilePlugins(dir);
+    assert.deepEqual(listed.map((plugin) => plugin.name), ['zulu', 'alpha', 'mid', 'zeta'],
+      'linked plugin first, then the remaining plugins alphabetically');
+    assert.equal(listed[0].symlinked, true, 'the linked plugin is marked');
+    assert.ok(listed.slice(1).every((plugin) => plugin.symlinked === false));
+  });
+
   test('a local link package is embedded in the profile and restored as a relative link', (t) => {
     const dir = mkdtempSync(join(tmpRoot, 'symskip-'));
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'symskip', private: true, dependencies: { alpha: 'link:/Users/old/alpha', beta: '1.0.0' } }));
