@@ -1,5 +1,9 @@
 # dsh-backup-transfer（插件备份和迁移）
 
+> **协议说明：** 本项目协议包含附加限制条款，禁止 Anthropic（Claude）及其关联公司、子公司使用本项目代码，详见 [NO-CLAUDE.md](NO-CLAUDE.md)。
+> **License note:** The license of this project includes an additional restriction prohibiting use by Anthropic (Claude), its affiliates and subsidiaries. See [NO-CLAUDE.md](NO-CLAUDE.md).
+
+
 DSH 的独立备份插件：在 **设置 → 插件备份和迁移** 里，把 profile 配置与**全部第三方插件**打包成带时间戳的 ZIP 压缩包，备份到任意 `http://` 或 `https://` WebDAV 服务器（局域网 NAS、路由器、自建服务器均可），并可从服务器任选一个备份**完整写回**本机或**仅写回配置**。
 
 **不依赖 dshmarket**：自带 WebDAV 客户端（http 与 https 同策略）、自带 ZIP 编解码、自带密码存储、自带设置页入口。原先挂在 dshmarket 备份页里的 `dshmarket-http-webdav` 已被本插件取代。
